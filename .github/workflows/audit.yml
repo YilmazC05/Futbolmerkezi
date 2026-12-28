@@ -13,5 +13,5 @@ jobs:
           python-version: '3.12'
       - name: Token, 24 lig ve sezon kontrolü
         env:
-          BZZOIRO_TOKEN: ${{ secrets.BZZOIRO_TOKEN }}
+          BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
         run: python check_api.py
