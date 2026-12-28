@@ -149,6 +149,7 @@ def matches_mapping(cfg, leagues):
         if override is not None:
             rows=[l for l in leagues if str(l.get("id"))==str(override) and not l.get("is_women")]
         if len(rows)==1: result[code]=str(rows[0]["id"])
-        else: errors.append(f"{code}: {len(rows)} e\u015fle\u015fme. config.json league_ids ile do\u011frulay\u0131n.")
-    if len(set(result.values()))!=len(result): raise ValueError("Ayn\u0131 lig ID'si iki koda e\u015fle\u015fti.")
+        else: errors.append(f"{code}: {len(rows)} eÅleÅme. config.json league_ids ile doÄrulayÄ±n.")
+    if len(set(result.values()))!=len(result): raise ValueError("AynÄ± lig ID'si iki koda eÅleÅti.")
     return result,errors
+ 
