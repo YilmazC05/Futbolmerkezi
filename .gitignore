@@ -1,0 +1,8 @@
+.state/
+.cache-data/
+site/
+demo_site/
+__pycache__/
+*.pyc
+.env
+*.zip
