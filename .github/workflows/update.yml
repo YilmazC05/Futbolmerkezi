@@ -38,12 +38,12 @@ jobs:
           restore-keys: football-state-v2-
       - name: Durumu aç
         env:
-          BZZOIRO_TOKEN: ${{ secrets.BZZOIRO_TOKEN }}
+          BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
           STATE_KEY: ${{ secrets.STATE_KEY }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$BZZOIRO_TOKEN" || { echo "::error::BZZOIRO_TOKEN secret eksik"; exit 1; }
+          test -n "$BZZOIRO_TOKEN" || { echo "::error::BSD_API_TOKEN secret eksik"; exit 1; }
           export CACHE_PASS="${STATE_KEY:-$BZZOIRO_TOKEN}"
           mkdir -p .state .cache-data
           if test -f .cache-data/state.enc; then
@@ -57,7 +57,7 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Verileri güncelle ve HTML üret
         env:
-          BZZOIRO_TOKEN: ${{ secrets.BZZOIRO_TOKEN }}
+          BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
           HISTORY: ${{ inputs.history }}
         shell: bash
@@ -70,7 +70,7 @@ jobs:
       - name: Durumu şifrele
         if: always() && hashFiles('.state/state.json') != ''
         env:
-          BZZOIRO_TOKEN: ${{ secrets.BZZOIRO_TOKEN }}
+          BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
           STATE_KEY: ${{ secrets.STATE_KEY }}
         shell: bash
         run: |
