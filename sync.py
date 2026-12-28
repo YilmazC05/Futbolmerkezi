@@ -238,7 +238,7 @@ def main():
     state=json.loads(STATE.read_text()) if STATE.exists() else fresh(CFG)
     if not args.render_only:
         token=os.getenv("BZZOIRO_TOKEN")
-        if not token: sys.exit("BZZOIRO_TOKEN eksik. GitHub Actions secret olarak tanÄ±mlayÄ±n.")
+        if not token: sys.exit("BZZOIRO_TOKEN eksik. GitHub Actions secret olarak tan\u0131mlay\u0131n.")
         state["errors"]=[]
         api=API(token,state,CFG["bootstrap_budget"] if args.bootstrap or not state["matches"] else CFG["run_budget"],CFG["request_budget"])
         rate_denial=False
@@ -251,7 +251,7 @@ def main():
             if str(ex).startswith("401"): sys.exit(str(ex))
             state["errors"].append(str(ex)); print(ex)
         finally:
-            print(f"Bu Ã§alÄ±ÅtÄ±rma: {api.used} istek; bugÃ¼nkÃ¼ yerel sayaÃ§: {state.get('quota',{}).get('used',0)}.")
+            print(f"Bu \u00e7al\u0131\u015ft\u0131rma: {api.used} istek; bug\u00fcnk\u00fc yerel saya\u00e7: {state.get('quota',{}).get('used',0)}.")
             # API collection is saved first: a public page failure must not discard scores.
             state["synced"]=now().isoformat()
             save(state)
@@ -267,9 +267,9 @@ def main():
                     if sel.get("price") is None:
                         sel.update({k:v for k,v in prior.items() if v is not None})
             own_count=update_independent(state)
-            print(f"BaÄÄ±msÄ±z model: {own_count} yerel maÃ§ Ã¶ncesi kayÄ±t.")
+            print(f"Ba\u011f\u0131ms\u0131z model: {own_count} yerel ma\u00e7 \u00f6ncesi kay\u0131t.")
             save(state)
-    if not state["matches"]: sys.exit("HenÃ¼z veri alÄ±namadÄ±; eÅleÅme/eriÅim raporunu Actions logunda kontrol edin.")
+    if not state["matches"]: sys.exit("Hen\u00fcz veri al\u0131namad\u0131; e\u015fle\u015fme/eri\u015fim raporunu Actions logunda kontrol edin.")
     build(state,CFG,ROOT/"site")
-    print(f"{len(state['matches'])} maÃ§; {len(state['picks'])} saÄlayÄ±cÄ± tahmini; {len(state['details'])} detay kaydÄ±.")
+    print(f"{len(state['matches'])} ma\u00e7; {len(state['picks'])} sa\u011flay\u0131c\u0131 tahmini; {len(state['details'])} detay kayd\u0131.")
 if __name__=="__main__": main()
