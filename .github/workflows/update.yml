@@ -54,7 +54,7 @@ jobs:
             fi
           fi
       - name: Testler
-        run: python -m unittest discover -s tests -v
+        run: python -m unittest discover -s test -v
       - name: Verileri güncelle ve HTML üret
         env:
           BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
