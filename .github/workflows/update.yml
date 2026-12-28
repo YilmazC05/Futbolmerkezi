@@ -1,0 +1,109 @@
+name: Futbol Merkezi V2 · veri ve yayın
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: "İlk kurulum: daha yüksek tek çalıştırma kotası"
+        type: boolean
+        default: true
+      history:
+        description: "2024/25 ve 2025/26 fikstür/sonuç arşivini toplamayı dene"
+        type: boolean
+        default: false
+  schedule:
+    - cron: '7,37 * * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: read
+concurrency:
+  group: football-centre-data-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Şifreli durum kaydını geri yükle
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache-data/state.enc
+          key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: football-state-v2-
+      - name: Durumu aç
+        env:
+          BZZOIRO_TOKEN: ${{ secrets.BZZOIRO_TOKEN }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$BZZOIRO_TOKEN" || { echo "::error::BZZOIRO_TOKEN secret eksik"; exit 1; }
+          export CACHE_PASS="${STATE_KEY:-$BZZOIRO_TOKEN}"
+          mkdir -p .state .cache-data
+          if test -f .cache-data/state.enc; then
+            if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in .cache-data/state.enc -out .state/state.json -pass env:CACHE_PASS || ! python -m json.tool .state/state.json >/dev/null; then
+              rm -f .state/state.json
+              echo "::error::Durum açılamadı. STATE_KEY/token değişikliği veya bozuk önbellek. Arşivi kaybetmemek için durduruldu."
+              exit 1
+            fi
+          fi
+      - name: Testler
+        run: python -m unittest discover -s tests -v
+      - name: Verileri güncelle ve HTML üret
+        env:
+          BZZOIRO_TOKEN: ${{ secrets.BZZOIRO_TOKEN }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          HISTORY: ${{ inputs.history }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          [[ "$BOOTSTRAP" == "true" ]] && args+=(--bootstrap)
+          [[ "$HISTORY" == "true" ]] && args+=(--history)
+          python sync.py "${args[@]}"
+      - name: Durumu şifrele
+        if: always() && hashFiles('.state/state.json') != ''
+        env:
+          BZZOIRO_TOKEN: ${{ secrets.BZZOIRO_TOKEN }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CACHE_PASS="${STATE_KEY:-$BZZOIRO_TOKEN}"
+          mkdir -p .cache-data
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -in .state/state.json -out .cache-data/state.enc -pass env:CACHE_PASS
+      - name: Şifreli durumu sakla
+        if: always() && hashFiles('.state/state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .cache-data/state.enc
+          key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Manuel durum yedeği
+        if: github.event_name == 'workflow_dispatch' && hashFiles('.state/state.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-state-backup
+          path: .cache-data/state.enc
+          retention-days: 30
+      - name: GitHub Pages yapılandırması
+        uses: actions/configure-pages@v5
+      - name: Site dosyalarını hazırla
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Yayınla
+        id: deployment
+        uses: actions/deploy-pages@v4
