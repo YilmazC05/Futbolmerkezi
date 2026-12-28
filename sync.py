@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""GitHub Actions collector: progressively fills current season, without leaking a token."""
+import argparse, json, os, sys
+from pathlib import Path
+from datetime import timedelta
+from api import API, APIError, StopBudget
+from core import *
+from render import build
+from model import update_independent
+from official_calls import update_public
+from markets import attach_quotes
+ROOT=Path(__file__).parent
+CFG=json.loads((ROOT/"config.json").read_text())
+STATE=ROOT/".state"/"state.json"
+
+def fresh(s): return {"matches":{},"picks":{},"odds":{},"details":{},"teams":{},"standings":{},"leagues":{},"seasons":{},"stamps":{},"errors":[],"official_calls":{},"own_picks":{}}
+def save(state):
+    STATE.parent.mkdir(exist_ok=True)
+    t=STATE.with_suffix(".tmp"); t.write_text(json.dumps(state,ensure_ascii=False,separators=(",",":"))); t.replace(STATE)
+def due(s,key,hours):
+    d=date(s["stamps"].get(key))
+    return not d or (now()-d).total_seconds()>=hours*3600
+def stamp(s,key): s["stamps"][key]=now().isoformat()
+def attempt(s,key,fn,hours=24):
+    if not due(s,key,hours): return False,None
+    try:
+        v=fn()
+        stamp(s,key)
+        return True,v
+    except APIError as exc:
+        if str(exc).startswith("401"): raise
+        s["errors"].append(str(exc)); return False,None
+
+def merge_event(s,r,code=None,season=None):
+    e=project_event(r,code,season)
+    if not e: return
+    old=s["matches"].get(e["id"],{})
+    # Live / date-list responses can omit fields; preserve known metadata/HT.
+    for k in ("date","code","season","league_id","league_name","home","away","home_id","away_id","hh","ah","status"):
+        if e[k] in (None,""): e[k]=old.get(k,e[k])
+    if not e["date"] or not e["home_id"] or not e["away_id"]: return
+    e["meta"]={**old.get("meta",{}),**e["meta"]}
+    if e["status"] in ("live","finished") and old.get("status") in ("live","finished"):
+        for k in ("hs","as","minute"):
+            if e.get(k) is None: e[k]=old.get(k)
+    s["matches"][e["id"]]=e
+def choose_season(rows, wanted):
+    # Season label and start date are authoritative (year alone may be an ending year).
+    year=int("20"+wanted[-2:])-1
+    matches=[]
+    for r in rows:
+        n=str(r.get("name","")); start=date(r.get("start_date"))
+        if wanted in n or wanted[2:] in n or f"{year}/{str(year+1)[-2:]}" in n or (start and start.year==year and start.month>=5):
+            matches.append(r)
+    if len(matches)==1: return matches[0]
+    return None
+
+def collect(s,api,history):
+    today=now().date()
+    if not s["leagues"] or due(s,"leagues",168):
+        rows=list(api.pages("leagues/"))
+        matched, errs=matches_mapping(CFG,rows)
+        # Keep unresolved league rows explicitly visible without a guessed ID.
+        s["leagues"]=matched
+        s["mapping_errors"]=errs
+        stamp(s,"leagues")
+        if errs: print("\n".join(errs))
+    idcode={v:k for k,v in s["leagues"].items()}
+    targets=CFG["seasons"] if history else CFG["seasons"][:1]
+    # Current league schedule is bootstrapped before expensive data.
+    for code,lid in s["leagues"].items():
+        key="seasons:"+code
+        if due(s,key,72) or (history and "history_seasons:"+code not in s["stamps"]):
+            def get_seasons():
+                raw=api.get(f"leagues/{lid}/seasons/")
+                return raw if isinstance(raw,list) else (raw or {}).get("results",(raw or {}).get("seasons",[]))
+            ok,rows=attempt(s,key,get_seasons,0)
+            if ok:
+                if history:stamp(s,"history_seasons:"+code)
+                for t in targets:
+                    v=choose_season(rows,t)
+                    if v: s["seasons"][code+":"+t]=str(v["id"])
+    current=targets[0]
+    # Refresh the active window first, including fixtures, live and final scores.
+    for code,lid in s["leagues"].items():
+        sid=s["seasons"].get(code+":"+current)
+        if not sid: continue
+        key="window:"+code
+        ok,rows=attempt(s,key,lambda: list(api.pages("events/",league_id=lid,season_id=sid,date_from=(today-timedelta(days=2)).isoformat(),date_to=(today+timedelta(days=7)).isoformat())),.35)
+        if ok:
+            for r in rows: merge_event(s,r,code,current)
+    ok,live=attempt(s,"live",lambda:api.get("events/live/"),.25)
+    if ok and live:
+        rows=live if isinstance(live,list) else live.get("results",live.get("events",[]))
+        for r in rows:
+            code=idcode.get(str(r.get("league_id"))) or s["matches"].get(str(r.get("id")),{}).get("code")
+            if code: merge_event(s,r,code,current)
+    for code,lid in s["leagues"].items():
+        sid=s["seasons"].get(code+":"+current)
+        if not sid: continue
+        key="schedule:"+code+":"+current
+        ok,rows=attempt(s,key,lambda:list(api.pages("events/",season_id=sid)),24)
+        if ok:
+            for r in rows: merge_event(s,r,code,current)
+    # Capture the official public list and independent probabilities as soon as the current
+    # fixture window is available. Additional requests must not delay kickoff snapshots.
+    if s["matches"]:
+        update_public(s)
+        update_independent(s)
+        save(s)
+    # Fetch provider forecasts by league; first full season, then rolling window.
+    for code,lid in s["leagues"].items():
+        sid=s["seasons"].get(code+":"+current)
+        if not sid: continue
+        init="predinit:"+code
+        short="predwindow:"+code
+        if due(s,short,1.5):
+            initial=init not in s["stamps"]
+            params={"league_id":lid,"season_id":sid,"status":"all"} if initial else {"league_id":lid,"date_from":(today-timedelta(days=3)).isoformat(),"date_to":(today+timedelta(days=8)).isoformat()}
+            ok,rows=attempt(s,short,lambda:list(api.pages("predictions/",**params)),1.5)
+            if ok:
+                for r in rows:
+                    eid=str((r.get("event") or {}).get("id") or r.get("event_id") or "")
+                    if eid in s["matches"]: update_pick(s,s["matches"][eid],r)
+                if initial: stamp(s,init)
+    # Official standings are current as-of retrieval; historical comparisons use prior matches only.
+    for code,lid in s["leagues"].items():
+        sid=s["seasons"].get(code+":"+current)
+        if not sid: continue
+        key="stand:"+code+":"+current
+        ok,v=attempt(s,key,lambda:api.get(f"leagues/{lid}/standings/",season_id=sid),6)
+        if ok and v: s["standings"][code+":"+current]=v
+    # Optional older-season scores before detail enrichment, after current forecasts.
+    if history:
+        for code,lid in s["leagues"].items():
+            for sea in targets[1:]:
+                sid=s["seasons"].get(code+":"+sea)
+                if not sid: continue
+                key="history:"+code+":"+sea
+                ok,rows=attempt(s,key,lambda:list(api.pages("events/",season_id=sid)),720)
+                if ok:
+                    for r in rows: merge_event(s,r,code,sea)
+    # Match enrichment is a rotating queue. Live / near fixtures first, then unfilled archive.
+    t=now()
+    def priority(e):
+        d=date(e["date"]) or t
+        delta=(d-t).total_seconds()/3600
+        recent=e["status"]=="live" or -30<=delta<=48
+        last=date(s["stamps"].get("enriched:"+e["id"]))
+        age=(t-last).total_seconds()/3600 if last else 10**6
+        # A recently updated imminent match must not starve other unfilled matches.
+        group=0 if recent else 1 if -168<=delta<=168 else 2
+        if age<1.5 and group<2: group=3
+        return (group,-age,abs(delta))
+    for e in sorted(s["matches"].values(),key=priority):
+        if e.get("season")!=current: continue
+        d=date(e["date"]); eid=e["id"]
+        if not d: continue
+        delta=(d-t).total_seconds()/3600
+        if delta>168: continue
+        hot=e["status"]=="live" or -8<=delta<=48
+        ttl=1.5 if hot else 12 if e["status"]=="upcoming" else 720
+        # All available markets, not only the 11 keys of the short odds endpoint.
+        key="odds:"+eid
+        def get_odds():
+            args={"event_id":eid,"bookmaker_slug":"consensus","cursor":""}
+            scope="pre-match" if e["status"] in ("finished","upcoming") else "latest"
+            if scope=="pre-match":args["is_live"]="false"
+            return [{**r,"scope":scope} for r in api.pages("odds/",**args)]
+        ok,rows=attempt(s,key,get_odds,ttl)
+        if ok and rows:
+            store=s["odds"].setdefault(eid,{})
+            update_odds(store,rows,now().isoformat())
+            # Freeze pre-match price for the independently observed selection.
+            p=s["picks"].get(eid)
+            if p and p.get("kind")=="observed" and e["status"]=="upcoming" and d>now():
+                price=offered_price(store,p["pick"])
+                if price is not None:
+                    p["observed_price"]=price
+                    p["price_observed_at"]=now().isoformat()
+        # Fetch display-specific fields. No whole API dumps published.
+        det=s["details"].setdefault(eid,{})
+        for endpoint,h in [("detail",ttl),("h2h",168),("lineups",ttl),("metadata",24),("stats",ttl),("incidents",ttl)]:
+            if endpoint in ("stats","incidents") and e["status"]=="upcoming": continue
+            key=f"{endpoint}:{eid}"
+            path=f"events/{eid}/"+("" if endpoint=="detail" else endpoint+"/")
+            ok,v=attempt(s,key,lambda path=path:api.get(path),h)
+            if not ok or not v: continue
+            if endpoint=="detail":
+                merge_event(s,v,e.get("code"),e.get("season"))
+                # Detail may add fields not present in the event list.
+            elif endpoint=="h2h":
+                det["h2h"]={k:v.get(k) for k in ("total_matches","home_wins","draws","away_wins","avg_total_goals","recent_matches")}
+            elif endpoint=="lineups":
+                det["lineups"]={k:v.get(k) for k in ("lineup_status","lineups","unavailable_players","updated_at","beta")}
+            elif endpoint=="metadata":
+                det["metadata"]={k:v[k] for k in v if k in ("preview","ai_preview","match_preview","fun_facts","facts","key_facts","weather")}
+            elif endpoint=="stats":
+                det["stats"]={k:v.get(k) for k in ("stats","xg_estimated","shotmap","momentum","average_positions","xg_per_minute")}
+            elif endpoint=="incidents":
+                det["incidents"]=v if isinstance(v,list) else v.get("incidents",v.get("results",[]))
+        # Overall form uses ALL competitions, with strict kickoff cutoff; team history is reused.
+        # Historical listing only uses selected league data until enrichment is available.
+        if delta>=-24*250:
+            for side in ("home","away"):
+                tid=e[side+"_id"]; cache=s["teams"].setdefault(tid,{})
+                key="teamhistory:"+tid
+                ok,raw=attempt(s,key,lambda:list(api.pages("events/",team_id=tid,status="finished",date_from=(today-timedelta(days=240)).isoformat(),date_to=today.isoformat())),8)
+                if ok:
+                    cache["matches"]=[p for r in raw if (p:=project_event(r)) is not None]
+                key="squad:"+tid
+                if e["status"]=="upcoming":
+                    ok,v=attempt(s,key,lambda:api.get(f"teams/{tid}/squad/"),12)
+                    if ok and v:
+                        players=v if isinstance(v,list) else v.get("squad",v.get("players",v.get("results",[])))
+                        cache["missing"]=[{k:p.get(k) for k in ("name","player","availability","injury_type","injury_expected_return")} for p in players if p.get("availability") in ("injured","suspended","doubtful")]
+                        cache["squad_checked"]=now().isoformat()
+                for venue in ("all",side):
+                    key=f"form:{eid}:{side}:{venue}"
+                    if due(s,key,24 if hot else 168):
+                        ok,v=attempt(s,key,lambda:api.get(f"teams/{tid}/form/",last=10,venue=venue,date_to=e["date"]),24 if hot else 168)
+                        if ok and v: det.setdefault("forms",{})[side+":"+venue]=v.get("overall",{})
+        ref=e.get("meta",{}).get("referee")
+        rid=e.get("meta",{}).get("referee_id") or (ref.get("id") if isinstance(ref,dict) else None)
+        if rid:
+            key="ref:"+str(rid)
+            ok,v=attempt(s,key,lambda:api.get(f"referees/{rid}/"),168)
+            if ok and v:
+                s.setdefault("referees",{})[str(rid)]={k:x for k,x in v.items() if not isinstance(x,list)}
+        stamp(s,"enriched:"+eid)
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--bootstrap",action="store_true")
+    parser.add_argument("--history",action="store_true")
+    parser.add_argument("--render-only",action="store_true")
+    args=parser.parse_args()
+    state=json.loads(STATE.read_text()) if STATE.exists() else fresh(CFG)
+    if not args.render_only:
+        token=os.getenv("BZZOIRO_TOKEN")
+        if not token: sys.exit("BZZOIRO_TOKEN eksik. GitHub Actions secret olarak tanÄ±mlayÄ±n.")
+        state["errors"]=[]
+        api=API(token,state,CFG["bootstrap_budget"] if args.bootstrap or not state["matches"] else CFG["run_budget"],CFG["request_budget"])
+        rate_denial=False
+        try:
+            collect(state,api,args.history or CFG["history"])
+        except StopBudget as ex:
+            print(ex)
+            rate_denial="429" in str(ex)
+        except APIError as ex:
+            if str(ex).startswith("401"): sys.exit(str(ex))
+            state["errors"].append(str(ex)); print(ex)
+        finally:
+            print(f"Bu Ã§alÄ±ÅtÄ±rma: {api.used} istek; bugÃ¼nkÃ¼ yerel sayaÃ§: {state.get('quota',{}).get('used',0)}.")
+            # API collection is saved first: a public page failure must not discard scores.
+            state["synced"]=now().isoformat()
+            save(state)
+        if state["matches"]:
+            # Public-page selections are loaded independently; classification is never inferred from API.
+            # Only predictions made and recorded before kickoff are frozen and counted prospectively.
+            if not rate_denial:update_public(state)
+            for eid, sel in state.get("official_calls",{}).items():
+                e=state["matches"].get(eid)
+                if e and e["status"]=="upcoming" and date(e["date"]) and now()<date(e["date"]) and sel.get("kind")=="observed":
+                    prior={k:sel.get(k) for k in ("price","price_at","market_prob")}
+                    attach_quotes([sel],state.get("odds",{}).get(eid,{}))
+                    if sel.get("price") is None:
+                        sel.update({k:v for k,v in prior.items() if v is not None})
+            own_count=update_independent(state)
+            print(f"BaÄÄ±msÄ±z model: {own_count} yerel maÃ§ Ã¶ncesi kayÄ±t.")
+            save(state)
+    if not state["matches"]: sys.exit("HenÃ¼z veri alÄ±namadÄ±; eÅleÅme/eriÅim raporunu Actions logunda kontrol edin.")
+    build(state,CFG,ROOT/"site")
+    print(f"{len(state['matches'])} maÃ§; {len(state['picks'])} saÄlayÄ±cÄ± tahmini; {len(state['details'])} detay kaydÄ±.")
+if __name__=="__main__": main()
