@@ -24,7 +24,7 @@ def predict(e,league,asof):
     # Half-time branches do not affect the seven core choices.
     p=estimate(x,dict(league,fh=None,fa=None) if league else None,{},asof)
     if p:
-        return [v for v in p["markets"] if v["group"]=="core"]
+        return [dict(v, total=p["home_goals"]+p["away_goals"]) for v in p["markets"] if v["group"]=="core"]
     return []
 
 def add(c,k,x,e):
@@ -76,6 +76,17 @@ def evaluate(s,cfg):
             for x in picks:
                 k=x["key"].split("|")[1]
                 if not row[k]:add(row,k,x,e)
+            if b:
+                ou=next(x for x in picks if x["key"].startswith("FT|ou|2.5|"))
+                side={"O":"Üst","U":"Alt"}[ou["key"].split("|")[-1]]
+                group="Seçilen" if ou is b else "Diğer"
+                split=Counter(n=1)
+                add(split,"D",ou,e)
+                split["expected"]=ou["total"]
+                split["actual"]=e["hs"]+e["as"]
+                for scope in ("Tümü",group):
+                    for period in ("Genel",sea):
+                        results[f"Gol {scope} {period} {side}"].update(split)
             for label in ["GENEL",sea,sea+" "+c,day.isoformat()]:
                 results[label].update(row)
             if b:
@@ -96,6 +107,7 @@ def emit(s,cfg):
         "|Grup|Model|Aday|Tahmin|Doğru|Yanlış|İsabet %|Ort. olasılık %|Brier|Log kaybı|",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for label in ["GENEL","2025/26","2026/27"]+sorted(set(results)-{"GENEL","2025/26","2026/27"}):
+        if label.startswith("Gol "):continue
         r=results[label]
         keys=["A","D","commonA","commonD","sameA","sameD","1x2","ou","btts"] if label in ("GENEL","2025/26","2026/27") else ["A","D"] if label.startswith("20") else ["D"]
         for k in keys:
@@ -103,6 +115,16 @@ def emit(s,cfg):
             name=dict(A="Ana",D="DC",commonA="Ortak Ana",commonD="Ortak DC",sameA="Aynı Ana",sameD="Aynı DC",ou="2,5",btts="KG").get(k,k)
             data=f"{w}|{n-w}|{100*w/n:.2f}|{100*r[k+'prob']/n:.2f}|{r[k+'bs']/n:.4f}|{r[k+'ll']/n:.4f}" if n else "—|—|—|—|—|—"
             lines.append(f"|{label}|{name}|{r['n']}|{n}|{data}|")
+    lines.extend(["","Diğer = ana seçimin MS veya KG olduğu maçlardaki 2,5 yönü.",
+        "|Kapsam|N|Doğru|Olasılık toplamı|Beklenen toplam gol|Gerçek toplam gol|",
+        "|---|---:|---:|---:|---:|---:|"])
+    for label in sorted(k for k in results if k.startswith("Gol ")):
+        r=results[label]
+        lines.append(f"|{label}|{r['D']}|{r['Dok']}|{r['Dprob']:.4f}|{r['expected']:.4f}|{r['actual']}|")
+    for scope,ref,key in [("Tümü","GENEL","ou"),("Seçilen","Seçilen ou","D")]:
+        for suffix in ("","ok","prob"):
+            total=sum(results[f"Gol {scope} Genel {side}"]["D"+suffix] for side in ("Alt","Üst"))
+            assert abs(total-results[ref][key+suffix])<1e-6
     body="\n".join(lines)
     print(body)
     if os.getenv("GITHUB_STEP_SUMMARY"):
