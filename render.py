@@ -1,4 +1,5 @@
-Static match-centre renderer. Only browser-visible HTML, no API credentials or JSON feed."""
+# Futbol Merkezi V2.1
+# Static match-centre renderer...
 import html, shutil, math
 from collections import defaultdict, Counter
 from pathlib import Path
