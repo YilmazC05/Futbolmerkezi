@@ -5,6 +5,7 @@ The listing shows the strongest call + count; the other calls are not exposed he
 import re, urllib.request, urllib.error, urllib.parse, urllib.robotparser, time
 from html.parser import HTMLParser
 from core import date,now,norm
+from odds_snapshot import snapshot
 from markets import candidate,code,attach_quotes
 
 BASE="https://sports.bzzoiro.com"
@@ -128,7 +129,7 @@ def update_public(state):
             item["kind"]="observed" if observed<kick and e["status"]=="upcoming" else "page_archive"
             item["observed"]=observed.isoformat()
             if item["kind"]=="observed":
-                attach_quotes([item],state.get("odds",{}).get(eid,{}))
+                attach_quotes([item],{},verified=snapshot(state.get("odds",{}).get(eid,{}),kick,observed))
                 if old and old.get("key")==item["key"] and item.get("price") is None:
                     for k in ("price","price_at","market_prob"):
                         if old.get(k) is not None:item[k]=old[k]

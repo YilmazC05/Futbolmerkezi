@@ -5,6 +5,8 @@ import os
 from collections import Counter
 from pathlib import Path
 from core import date, number
+from odds_snapshot import closing, pre
+from forecast_archive import current
 from markets import normalized_quote
 from model import measured_xg
 
@@ -19,10 +21,7 @@ def before(t, kick):
     return bool(d and kick and d < kick)
 
 def snapshot(row, kick):
-    if price(row.get("decimal_odds")) and before(row.get("last_observed_at"), kick):
-        return True
-    return any(isinstance(v, (tuple,list)) and len(v)==2 and price(v[1]) and before(v[0],kick)
-               for v in (row.get("history") or []))
+    return bool(pre(row,kick,kick))
 
 def count(s, event):
     eid = event["id"]
@@ -48,8 +47,10 @@ def count(s, event):
     flags = {}
     for bucket,label in (("picks","api"),("official_calls","main"),("own_picks","dc")):
         p = s.get(bucket,{}).get(eid) or {}
+        if label=="dc":p=current(s,event) or {}
         if p:
             out[label+"_any"] += 1
+        if p and p.get("kind")!="observed":out[label+"_archive"]+=1
         observed = p.get("kind") == "observed"
         timed = before(p.get("observed"),kick)
         if observed and not timed:
@@ -66,7 +67,7 @@ def count(s, event):
         if r.get("is_live") is True or (r.get("scope")!="pre-match" and r.get("is_live") is not False):
             continue
         if price(r.get("opening_decimal_odds")):out["opening"]=1
-        if price(r.get("closing_decimal_odds")):out["closing"]=1
+        if closing(r,kick):out["closing"]=1
         if snapshot(r,kick):
             out["pre"]=1
             if r.get("period") is not None and str(r["period"]).strip():
@@ -99,7 +100,7 @@ def report(s, cfg):
     for title,columns in [
         ("Skor ve istatistik",("Kayıt:total","Bitmeyen:unfinished","Biten:ft","Aday:base","İY:ht","xG:xg","Skor hatası:bad_score","Tarih yok:missing_date")),
         ("Oran",("Biten:ft","Açılış:opening","Kapanış:closing","Önce:pre","1X2:1X2","2,5:2,5","KG:KG")),
-        ("Tahmin",("Biten:ft","API kayıt:api_any","API önce:api","Ana önce:main","DC önce:dc","Ortak:both","Aynı pazar:same","Zaman uyarısı:time_flags"))]:
+        ("Tahmin",("Biten:ft","API kayıt:api_any","API önce:api","API diğer:api_archive","Ana kayıt:main_any","DC kayıt:dc_any","Ana önce:main","DC önce:dc","Ortak:both","Aynı pazar:same","Zaman uyarısı:time_flags"))]:
         cols=[x.split(":") for x in columns]
         text.extend(["## "+title,"","|Sezon ve lig|"+"|".join(h for h,k in cols)+"|","|---|"+"---:|"*len(cols)])
         for label,v in rows:

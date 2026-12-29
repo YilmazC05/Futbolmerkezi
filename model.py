@@ -3,6 +3,8 @@ Weighted and shrunk league strengths, Poisson + fixed Dixon-Coles low-score corr
 No fitting on future matches, no market odds in probabilities; quotes are annotations.
 """
 import math
+from forecast_archive import append, reconcile, instant
+from odds_snapshot import snapshot, RESULTS
 from collections import defaultdict
 from datetime import timedelta
 from core import now,date,finished,number
@@ -92,7 +94,8 @@ def fit_leagues(events,details,asof):
             for side in ("home","away"):
                 v=strength(tid,side)
                 if v:strengths[tid,side]=v
-        out[c]={"home":home,"away":away,"n":len(rows),"strengths":strengths,"fh":fh,"fa":fa,"half_n":min(nh,na)}
+        xg_n=sum(any(measured_xg(details,r,side) is not None for side in ("home","away")) for r,_ in rows)
+        out[c]={"xg_n":xg_n,"home":home,"away":away,"n":len(rows),"strengths":strengths,"fh":fh,"fa":fa,"half_n":min(nh,na)}
     return out
 
 def poisson(lam,nmax=18):
@@ -177,7 +180,8 @@ def estimate(event,league,odds,asof):
         home=clamp(mean*a["attack"]*b["defence"],.15,4.5)
         away=clamp(mean*b["attack"]*a["defence"],.15,4.5)
     matrix=score_matrix(home,away)
-    items=attach_quotes(build_candidates(matrix,league["fh"],league["fa"]),odds)
+    prices=snapshot(odds,kick,asof)
+    items=attach_quotes(build_candidates(matrix,league["fh"],league["fa"]),odds,verified=prices)
     picks={}
     for x in items:
         if x["group"] not in picks:picks[x["group"]]=x
@@ -185,19 +189,32 @@ def estimate(event,league,odds,asof):
     # Other classes displayed separately, not allowed to swamp the primary.
     return {"kind":"observed","version":VERSION,"observed":asof.isoformat(),"kickoff":event["date"],
         "home_goals":round(home,4),"away_goals":round(away,4),"home_strength":a,"away_strength":b,
+        "training_cutoff":asof.isoformat(),"xg_n":league.get("xg_n",0),"xg_used":bool(league.get("xg_n")),
+        "prices_1x2":{k:prices[k] for k in RESULTS if k in prices},
         "league_n":league["n"],"half_n":league["half_n"],"half_share":[league["fh"],league["fa"]],
         "rho":RHO,"selections":picks,"main":picks.get("core"),"markets":items}
 
 def update_independent(state,asof=None):
+    realtime=asof is None
     asof=asof or now()
+    if not instant(asof): raise ValueError("timezone required")
     dest=state.setdefault("own_picks",{})
     events=list(state.get("matches",{}).values())
     leagues=fit_leagues(events,state.get("details",{}),asof)
     for e in events:
-        kick=date(e.get("date"))
-        if not kick or e["status"]!="upcoming" or kick<=asof:continue
+        kick=instant(e.get("date"))
+        if not kick:continue
+        if kick>asof+timedelta(days=14) and e["id"] not in dest and e["id"] not in state.get("forecast_archive",{}):continue
+        a=reconcile(state,e,now() if realtime else asof)
+        if not a or a.get("sealed_at") or e["status"]!="upcoming":continue
         # Far-future fixtures are shown on the board, but forecast within 14 days only.
         if kick>asof+timedelta(days=14):continue
         p=estimate(e,leagues.get(e.get("code")),state.get("odds",{}).get(e["id"],{}),asof)
-        if p:dest[e["id"]]=p
+        if p:
+            recorded=now() if realtime else asof
+            if recorded>=kick:
+                reconcile(state,e,recorded)
+                continue
+            p["observed"]=recorded.isoformat()
+            if append(a,p):dest[e["id"]]=p
     return len(dest)

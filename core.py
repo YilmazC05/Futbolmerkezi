@@ -90,6 +90,8 @@ def update_pick(state,e,r,observed=None):
     observed=observed or now()
     kick, updated=date(e["date"]),date(p["updated"])
     key=e["id"]; old=state["picks"].get(key)
+    if old and old.get("kind")=="observed" and date(old.get("observed")) and date(old["observed"])>=observed:return
+    if old and old.get("kind")=="observed" and updated and updated>observed:return
     # Once kickoff has passed, never overwrite a verified pre-match snapshot.
     if old and old.get("kind")=="observed" and (not kick or observed>=kick or e["status"]!="upcoming"): return
     if not kick: return
@@ -114,18 +116,28 @@ def odds_projection(r):
     if not isinstance(r,dict): return None
     n=number(r.get("decimal_odds"))
     if n is None and r.get("closing_decimal_odds") is None: return None
-    return {k:r.get(k) for k in ("market","market_name","period","line","outcome","outcome_name","decimal_odds","opening_decimal_odds","previous_decimal_odds","closing_decimal_odds","movement","opening_at","closing_at","updated_at","bookmaker_count","is_live","push","scope")}
+    return {k:r.get(k) for k in ("bookmaker_slug","market","market_name","period","line","outcome","outcome_name","decimal_odds","opening_decimal_odds","previous_decimal_odds","closing_decimal_odds","movement","opening_at","closing_at","updated_at","bookmaker_count","is_live","push","scope")}
 def odds_key(r): return "|".join(str(r.get(k)) if r.get(k) is not None else "" for k in ("market","period","line","outcome","is_live","scope"))
-def update_odds(storage, rows, observed):
+def update_odds(storage, rows, observed, event=None):
+    from odds_snapshot import capture, instant, price
+    seen = instant(observed)
+    if not seen: return
     for row in rows:
         p=odds_projection(row)
         if not p: continue
-        k=odds_key(p); old=storage.get(k,{})
+        k=odds_key(p)
+        if p.get("bookmaker_slug") not in (None,"","consensus"):
+            k += "|" + str(p["bookmaker_slug"])
+        old=storage.get(k,{})
+        last=instant(old.get("last_observed_at"))
+        if last and last>=seen: continue
+        p["last_observed_at"]=observed
+        if event: capture(p,old,event,seen)
         hist=old.get("history",[])
-        n=number(p["decimal_odds"])
+        n=price(p["decimal_odds"])
         if n is not None and (not hist or hist[-1][1]!=n):
             hist=(hist+[[observed,n]])[-30:]
-        p["history"]=hist; p["last_observed_at"]=observed; storage[k]=p
+        p["history"]=hist; storage[k]=p
 def is_fulltime(r):
     v=norm(r.get("period") or "full-time")
     return v in ("fulltime","ft","match","0","all","full","regular")

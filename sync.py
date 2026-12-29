@@ -9,6 +9,7 @@ from render import build
 from model import update_independent
 from official_calls import update_public
 from markets import attach_quotes
+from odds_snapshot import snapshot, RESULTS, instant
 from ui_tr import normalize_player_stats
 ROOT=Path(__file__).parent
 CFG=json.loads((ROOT/"config.json").read_text())
@@ -56,6 +57,99 @@ def choose_season(rows, wanted):
     if len(matches)==1: return matches[0]
     return None
 
+def odds_ttl(e, delta):
+    if e["status"] == "live" or (e["status"] == "upcoming" and 0 < delta <= 3):
+        return .5
+    if -8 <= delta <= 48:
+        return 1.5
+    return 12 if e["status"] == "upcoming" else 720
+
+
+def fetch_odds(s, api, e, ttl, retry=False):
+    eid = e["id"]
+    kick = instant(e["date"])
+    if not kick:
+        return
+    key = "odds:" + eid
+    scope = "latest" if retry or e["status"] not in ("finished","upcoming") else "pre-match"
+    args = dict(event_id=eid, bookmaker_slug="consensus", cursor="")
+    if scope == "pre-match":
+        args["is_live"] = "false"
+
+    def read():
+        return [dict(r, scope=scope) for r in api.pages("odds/", **args)]
+
+    if retry:
+        key = "closing_retry:" + eid + ":" + kick.isoformat()
+        if key in s["stamps"]:
+            return
+        stamp(s,key)  # one attempt even on a partial page or provider error
+        try:
+            rows = read()
+        except APIError as exc:
+            if str(exc).startswith("401"):raise
+            s["errors"].append(str(exc))
+            return
+        ok = True
+    else:
+        ok, rows = attempt(s,key,read,ttl)
+    if not ok or not rows:
+        return
+    seen = now()
+    store = s["odds"].setdefault(eid,{})
+    update_odds(store,rows,seen.isoformat(),e)
+    p = s["picks"].get(eid)
+    if p and p.get("kind") == "observed" and e["status"] == "upcoming" and seen < kick:
+        quote = snapshot(store,kick,seen).get("FT|1x2||" + p["pick"])
+        if quote:
+            p.update(observed_price=quote["price"],price_observed_at=quote["at"])
+
+
+def priority_odds(s, api, current):
+    t = now()
+    hot, missing = [], []
+    for e in s["matches"].values():
+        if e.get("season") != current or e.get("code") not in s["leagues"]:
+            continue
+        kick = instant(e.get("date"))
+        if not kick:
+            continue
+        delta = (kick-t).total_seconds()/3600
+        eid = e["id"]
+        if e["status"] == "live" or (e["status"] == "upcoming" and 0 < delta <= 48):
+            last = date(s["stamps"].get("odds:"+eid))
+            hot.append((odds_ttl(e,delta), last or t-timedelta(days=3650), abs(delta), eid))
+        elif e["status"] == "finished" and 8 < -delta <= 48:
+            quotes = snapshot(s["odds"].get(eid,{}),kick,mode="close")
+            if not all(k in quotes for k in RESULTS):
+                missing.append((delta,eid))
+    # Leave room for predictions, fixture maintenance and enrichment on busy days.
+    original = api.run_budget
+    reserve = max(0, (original-api.used)//4)
+    try:
+        api.run_budget = original-reserve
+        for ttl,_,_,eid in sorted(hot):
+            if api.used >= api.run_budget:break
+            fetch_odds(s,api,s["matches"][eid],ttl)
+    except StopBudget as exc:
+        if "429" in str(exc) or api.used < api.run_budget or not reserve:raise
+    finally:
+        api.run_budget = original
+    # Charge each HTTP attempt including next pages against both budgets.
+    limit = min(original, api.used+5)
+    try:
+        api.run_budget = limit
+        for _,eid in sorted(missing):
+            if api.used >= limit or s["quota"]["used"] >= api.daily_budget:
+                break
+            fetch_odds(s,api,s["matches"][eid],0,retry=True)
+    except StopBudget as exc:
+        if "429" in str(exc) or api.used < limit or limit == original:
+            raise
+    finally:
+        api.run_budget = original
+
+
 def collect(s,api,history):
     today=now().date()
     league_signature=json.dumps([CFG["leagues"],CFG.get("league_ids",{})],sort_keys=True,ensure_ascii=True)
@@ -98,6 +192,13 @@ def collect(s,api,history):
         for r in rows:
             code=idcode.get(str(r.get("league_id"))) or s["matches"].get(str(r.get("id")),{}).get("code")
             if code: merge_event(s,r,code,current)
+    # Capture the official public list and independent probabilities as soon as the current
+    # fixture window is available. Additional requests must not delay kickoff snapshots.
+    if s["matches"]:
+        update_independent(s)
+        update_public(s)
+        save(s)
+    priority_odds(s,api,current)
     for code,lid in s["leagues"].items():
         sid=s["seasons"].get(code+":"+current)
         if not sid: continue
@@ -105,12 +206,6 @@ def collect(s,api,history):
         ok,rows=attempt(s,key,lambda:list(api.pages("events/",season_id=sid)),24)
         if ok:
             for r in rows: merge_event(s,r,code,current)
-    # Capture the official public list and independent probabilities as soon as the current
-    # fixture window is available. Additional requests must not delay kickoff snapshots.
-    if s["matches"]:
-        update_public(s)
-        update_independent(s)
-        save(s)
     # Fetch provider forecasts by league; first full season, then rolling window.
     for code,lid in s["leagues"].items():
         sid=s["seasons"].get(code+":"+current)
@@ -193,24 +288,8 @@ def collect(s,api,history):
         if delta>168: continue
         hot=e["status"]=="live" or -8<=delta<=48
         ttl=1.5 if hot else 12 if e["status"]=="upcoming" else 720
-        # All available markets, not only the 11 keys of the short odds endpoint.
-        key="odds:"+eid
-        def get_odds():
-            args={"event_id":eid,"bookmaker_slug":"consensus","cursor":""}
-            scope="pre-match" if e["status"] in ("finished","upcoming") else "latest"
-            if scope=="pre-match":args["is_live"]="false"
-            return [{**r,"scope":scope} for r in api.pages("odds/",**args)]
-        ok,rows=attempt(s,key,get_odds,ttl)
-        if ok and rows:
-            store=s["odds"].setdefault(eid,{})
-            update_odds(store,rows,now().isoformat())
-            # Freeze pre-match price for the independently observed selection.
-            p=s["picks"].get(eid)
-            if p and p.get("kind")=="observed" and e["status"]=="upcoming" and d>now():
-                price=offered_price(store,p["pick"])
-                if price is not None:
-                    p["observed_price"]=price
-                    p["price_observed_at"]=now().isoformat()
+        if e["status"] != "live" and not (e["status"] == "upcoming" and 0 < delta <= 48):
+            fetch_odds(s,api,e,odds_ttl(e,delta))
         # Fetch display-specific fields. No whole API dumps published.
         det=s["details"].setdefault(eid,{})
         for endpoint,h in [("detail",ttl),("h2h",168),("lineups",ttl),("metadata",24),("stats",ttl),("incidents",ttl)]:
@@ -296,7 +375,7 @@ def main():
                 e=state["matches"].get(eid)
                 if e and e["status"]=="upcoming" and date(e["date"]) and now()<date(e["date"]) and sel.get("kind")=="observed":
                     prior={k:sel.get(k) for k in ("price","price_at","market_prob")}
-                    attach_quotes([sel],state.get("odds",{}).get(eid,{}))
+                    attach_quotes([sel],{},verified=snapshot(state.get("odds",{}).get(eid,{}),date(e["date"]),now()))
                     if sel.get("price") is None:
                         sel.update({k:v for k,v in prior.items() if v is not None})
             own_count=update_independent(state)
