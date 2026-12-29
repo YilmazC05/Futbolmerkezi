@@ -16,10 +16,14 @@ def price(value):
     return n if n is not None and math.isfinite(n) and n > 1 else None
 
 
-def eligible(r):
-    return (r.get("is_live") is False and not isinstance(r.get("period"), bool)
+def valid_period(r):
+    return (not isinstance(r.get("period"), bool)
             and (norm(r.get("market")) != "1x2" or
                  norm(quote_period(r)) in ("fulltime", "ft", "match")))
+
+
+def eligible(r):
+    return r.get("is_live") is False and valid_period(r)
 
 
 def closing(r, kick):
@@ -40,13 +44,19 @@ def closing(r, kick):
 
 
 def observations(r, kick, cutoff):
-    if not kick or not eligible(r) or r.get("scope") != "pre-match":
+    unknown = r.get("is_live") is None
+    if not kick or not valid_period(r) or r.get("scope") != "pre-match":
+        return
+    if not unknown and r.get("is_live") is not False:
+        return
+    if unknown and not r.get("pre_checked"):
         return None
-    if "pre_history" in r or "pre_latest" in r or r.get("pre_checked"):
+    if unknown or "pre_history" in r or "pre_latest" in r or r.get("pre_checked"):
         saved = list(r.get("pre_history", []))
         if r.get("pre_latest"):
             saved.append(r["pre_latest"])
-        points = (x for x in saved if instant(x["kickoff"]) == kick)
+        points = (x for x in saved if instant(x["kickoff"]) == kick
+                  and (not unknown or x.get("source") == "filtered_pre"))
     else:
         # Legacy history records local price changes, not provider update times.
         seen = instant(r.get("last_observed_at"))
@@ -67,13 +77,16 @@ def pre(r, kick, cutoff):
     return max(observations(r,kick,cutoff), key=lambda x:instant(x["at"]), default=None)
 
 
-def capture(p, old, event, seen):
+def capture(p, old, event, seen, *, filtered=False):
     # Retain existing protected data even on a date-less provider update.
     for name in ("pre_history", "pre_latest", "close_snapshot", "pre_checked"):
         if name in old:
             p[name] = old[name]
     kick = instant(event.get("date"))
-    if not kick or not eligible(p):
+    fallback = (filtered is True and p.get("is_live") is None and p.get("scope") == "pre-match"
+                and valid_period(p) and normalized_quote(p) in COMPARED
+                and (p.get("bookmaker_slug") or "consensus") == "consensus")
+    if not kick or not (eligible(p) or fallback):
         if p.get("scope") == "pre-match":
             p["pre_checked"] = True
         return
@@ -92,14 +105,17 @@ def capture(p, old, event, seen):
                 history.append(point)
             p["pre_latest"] = point
 
-        if "pre_history" not in old and not old.get("pre_checked"):
+        if not fallback and "pre_history" not in old and not old.get("pre_checked"):
             for prior in sorted(observations(old, kick, seen), key=lambda x:instant(x["at"])):
                 remember(dict(prior, kickoff=kick.isoformat()))
         updated = instant(p.get("updated_at"))
         value = price(p["decimal_odds"])
         if (key and event["status"] == "upcoming" and seen < kick and value
-                and (not p["updated_at"] or updated and updated <= seen)):
-            remember(dict(at=seen.isoformat(), price=value, kickoff=kick.isoformat()))
+                and (p["updated_at"] in (None, "") or updated and updated <= seen)):
+            point = dict(at=seen.isoformat(), price=value, kickoff=kick.isoformat())
+            if fallback:
+                point["source"] = "filtered_pre"
+            remember(point)
         if track:
             p["pre_history"] = history
     prior = closing(old, kick)
