@@ -4,7 +4,7 @@ import html, shutil, math
 from collections import defaultdict, Counter
 from pathlib import Path
 from core import *
-from markets import grade, normalized_quote, bsd_candidates, GROUPS, title as market_title, code as market_code
+from markets import quote_period, grade, normalized_quote, bsd_candidates, GROUPS, title as market_title, code as market_code
 from model import score_matrix
 from forecast_archive import current
 from odds_snapshot import closing as verified_close, snapshot
@@ -109,21 +109,21 @@ def forecast_note(item, version=None):
         if gap < 3:
             tone, title = "neutral", "Uyumlu"
         elif gap < 6:
-            tone, title = "mild", "Hafif ayrışma"
+            tone, title = "mild", "Hafif ayrÄ±Åma"
         elif gap <= 10:
-            tone, title = "medium", "Belirgin ayrışma"
+            tone, title = "medium", "Belirgin ayrÄ±Åma"
         else:
-            tone, title = "large", "Yüksek ayrışma"
-        direction = "yüksek" if delta > 0 else "düşük"
+            tone, title = "large", "YÃ¼ksek ayrÄ±Åma"
+        direction = "yÃ¼ksek" if delta > 0 else "dÃ¼ÅÃ¼k"
         points = f"{gap:.2f}".replace(".", ",")
-        detail = f"Model piyasadan {points} puan {direction}" if gap else "Model ve piyasa eşit"
-        notes.append(f'<div class="fm-gap fm-{tone}"><b>{title}</b> · {detail}</div>')
+        detail = f"Model piyasadan {points} puan {direction}" if gap else "Model ve piyasa eÅit"
+        notes.append(f'<div class="fm-gap fm-{tone}"><b>{title}</b> Â· {detail}</div>')
     history = _CORE_HISTORY.get(item.get("key")) if version == "FM-DC-PROTOTYPE-2.0" else None
     if history:
         n, predicted, actual, diff = history
-        notes.append(f'<details class="fm-gap fm-history"><summary>Geçmiş testte model {diff} puan fazla güvenmiş</summary>'
-                     f'2025/26 ve 2026/27 testinde bu seçeneğin ilk tercih olduğu {n} maçta '
-                     f'ortalama tahmin %{predicted}, gerçekleşme %{actual}. Bu fark bu maçın olasılığından düşülmez.</details>')
+        notes.append(f'<details class="fm-gap fm-history"><summary>GeÃ§miÅ testte model {diff} puan fazla gÃ¼venmiÅ</summary>'
+                     f'2025/26 ve 2026/27 testinde bu seÃ§eneÄin ilk tercih olduÄu {n} maÃ§ta '
+                     f'ortalama tahmin %{predicted}, gerÃ§ekleÅme %{actual}. Bu fark bu maÃ§Ä±n olasÄ±lÄ±ÄÄ±ndan dÃ¼ÅÃ¼lmez.</details>')
     return "".join(notes)
 
 def independent_html(s,e):
@@ -146,17 +146,17 @@ def independent_html(s,e):
         allgroups.append(f'<details class="odds-group"><summary>{esc(GROUPS[group].replace("marketleri","se\u00e7enekleri").replace("marketler","se\u00e7enekler"))} \u00b7 {len(items)} olas\u0131l\u0131k</summary>'+table(["Se\u00e7enek","Dixon\u2013Coles (%)","Ma\u00e7 \u00f6ncesi oran","Oranlardan hesaplanan ihtimal (%)"],[[esc(x["label"]),fmt(x["prob"]),fmt(x.get("price")),fmt(x.get("market_prob"))] for x in items], 'fm-forecast', [forecast_note(x) for x in items])+'</details>')
     archive=s.get("forecast_archive",{}).get(e["id"],{})
     first=archive.get("first")
-    info="Kilitli" if archive.get("locked") else "Son kayıt"
+    info="Kilitli" if archive.get("locked") else "Son kayÄ±t"
     if first:
-        label="06.00–06.59" if archive.get("first_window")=="06" else "Geç kayıt"
-        info+=f' · İlk ({label}) {esc(time_str(first["observed"]))} · {esc(market_title(first["main"]["key"]))} %{fmt(first["main"]["prob"])}'
+        label="06.00â06.59" if archive.get("first_window")=="06" else "GeÃ§ kayÄ±t"
+        info+=f' Â· Ä°lk ({label}) {esc(time_str(first["observed"]))} Â· {esc(market_title(first["main"]["key"]))} %{fmt(first["main"]["prob"])}'
         info+=selection_badge(e,first["main"])
     ages=p.get("prices_1x2",{})
     if ages:
-        info+=" · Oran yaşı (dk) "+", ".join(f'{esc(market_title(k))} {int(v["age_seconds"]//60)}' for k,v in ages.items())
+        info+=" Â· Oran yaÅÄ± (dk) "+", ".join(f'{esc(market_title(k))} {int(v["age_seconds"]//60)}' for k,v in ages.items())
     if "xg_n" in p:
-        info+=f' · Ölçülen xG içeren maç {p["xg_n"]} · Veri kesimi {esc(time_str(p["training_cutoff"]))}'
-    return f'<p>{info}</p><p class="muted">Ma\u00e7 \u00f6ncesi son kay\u0131t: {esc(time_str(p["observed"]))} \u00b7 {esc(p["version"])} \u00b7 Lig \u00f6rneklemi {esc(p["league_n"])} ma\u00e7 \u00b7 Yar\u0131 skoru \u00f6rneklemi {esc(p["half_n"])} ma\u00e7.</p>'+'<p class="model-explain"><b>Dixon\u2013Coles (Futbol Merkezi):</b> Ge\u00e7mi\u015f form ve gol da\u011f\u0131l\u0131m\u0131ndan hesaplanan ihtimal. <b>Oranlardan hesaplanan ihtimal:</b> Ayn\u0131 se\u00e7enek i\u00e7in bahis oranlar\u0131ndan \u015firket marj\u0131 ar\u0131nd\u0131r\u0131larak \u00e7\u0131kar\u0131lan ihtimal. \u0130kisi de kesinlik de\u011fildir. Renkler yalnızca olasılık farkını gösterir. Büyük fark, modelin daha doğru olduğu anlamına gelmez.</p>'+ranks+matrix_html(p)+diagnostics+'<h3>Se\u00e7imin a\u00e7\u0131klamas\u0131</h3><p>Ge\u00e7mi\u015f sonu\u00e7lardan zaman a\u011f\u0131rl\u0131kl\u0131 h\u00fccum ve savunma g\u00fc\u00e7leri elde edildi. \u0130\u00e7 saha/deplasman ve son be\u015f formu hesaba kat\u0131ld\u0131. \u00d6l\u00e7\u00fclen xG bulunan ma\u00e7larda skor ve xG birlikte kullan\u0131ld\u0131. Lig ortalamas\u0131na do\u011fru d\u00fczeltme ve Poisson skor da\u011f\u0131l\u0131m\u0131na sabit Dixon\u2013Coles d\u00fc\u015f\u00fck skor d\u00fczeltmesi uyguland\u0131. Yar\u0131 ve birle\u015fik se\u00e7enekler ayn\u0131 skor da\u011f\u0131l\u0131m\u0131ndan t\u00fcretildi. Oranlar yaln\u0131zca kar\u015f\u0131la\u015ft\u0131rma i\u00e7in kullan\u0131l\u0131r; Dixon\u2013Coles olas\u0131l\u0131k hesab\u0131na girmez.</p><p class="muted">Model hen\u00fcz ge\u00e7mi\u015fe d\u00f6n\u00fck ba\u011f\u0131ms\u0131z test ile ayarlanmad\u0131. Dixon\u2013Coles modelinin temel se\u00e7imi temel se\u00e7eneklerin en y\u00fcksek olas\u0131l\u0131\u011f\u0131d\u0131r. Di\u011fer kategoriler ayr\u0131 g\u00f6sterilir.</p>'+''.join(allgroups)
+        info+=f' Â· ÃlÃ§Ã¼len xG iÃ§eren maÃ§ {p["xg_n"]} Â· Veri kesimi {esc(time_str(p["training_cutoff"]))}'
+    return f'<p>{info}</p><p class="muted">Ma\u00e7 \u00f6ncesi son kay\u0131t: {esc(time_str(p["observed"]))} \u00b7 {esc(p["version"])} \u00b7 Lig \u00f6rneklemi {esc(p["league_n"])} ma\u00e7 \u00b7 Yar\u0131 skoru \u00f6rneklemi {esc(p["half_n"])} ma\u00e7.</p>'+'<p class="model-explain"><b>Dixon\u2013Coles (Futbol Merkezi):</b> Ge\u00e7mi\u015f form ve gol da\u011f\u0131l\u0131m\u0131ndan hesaplanan ihtimal. <b>Oranlardan hesaplanan ihtimal:</b> Ayn\u0131 se\u00e7enek i\u00e7in bahis oranlar\u0131ndan \u015firket marj\u0131 ar\u0131nd\u0131r\u0131larak \u00e7\u0131kar\u0131lan ihtimal. \u0130kisi de kesinlik de\u011fildir. Renkler yalnÄ±zca olasÄ±lÄ±k farkÄ±nÄ± gÃ¶sterir. BÃ¼yÃ¼k fark, modelin daha doÄru olduÄu anlamÄ±na gelmez.</p>'+ranks+matrix_html(p)+diagnostics+'<h3>Se\u00e7imin a\u00e7\u0131klamas\u0131</h3><p>Ge\u00e7mi\u015f sonu\u00e7lardan zaman a\u011f\u0131rl\u0131kl\u0131 h\u00fccum ve savunma g\u00fc\u00e7leri elde edildi. \u0130\u00e7 saha/deplasman ve son be\u015f formu hesaba kat\u0131ld\u0131. \u00d6l\u00e7\u00fclen xG bulunan ma\u00e7larda skor ve xG birlikte kullan\u0131ld\u0131. Lig ortalamas\u0131na do\u011fru d\u00fczeltme ve Poisson skor da\u011f\u0131l\u0131m\u0131na sabit Dixon\u2013Coles d\u00fc\u015f\u00fck skor d\u00fczeltmesi uyguland\u0131. Yar\u0131 ve birle\u015fik se\u00e7enekler ayn\u0131 skor da\u011f\u0131l\u0131m\u0131ndan t\u00fcretildi. Oranlar yaln\u0131zca kar\u015f\u0131la\u015ft\u0131rma i\u00e7in kullan\u0131l\u0131r; Dixon\u2013Coles olas\u0131l\u0131k hesab\u0131na girmez.</p><p class="muted">Model hen\u00fcz ge\u00e7mi\u015fe d\u00f6n\u00fck ba\u011f\u0131ms\u0131z test ile ayarlanmad\u0131. Dixon\u2013Coles modelinin temel se\u00e7imi temel se\u00e7eneklerin en y\u00fcksek olas\u0131l\u0131\u011f\u0131d\u0131r. Di\u011fer kategoriler ayr\u0131 g\u00f6sterilir.</p>'+''.join(allgroups)
 def smallbadge(r):
     return f'<span class="form {r}">{r}</span>'
 def meta_score(e): return fmt(e.get("meta",{}).get("extra_time_score")) if e.get("meta",{}).get("extra_time_score") else ""
@@ -193,8 +193,7 @@ def odds_html(e,p,odds,official=None,own=None):
     groups=defaultdict(list)
     for r in odds.values():
         market=market_label(r.get("market"),r.get("market_name"))
-        period=r.get("period") or "Tam ma\u00e7"
-        period=market_period(period)
+        period=market_period(quote_period(r))
         scope={"pre-match":"ma\u00e7 \u00f6ncesi","latest":"son g\u00f6r\u00fclen"}.get(r.get("scope"),"")
         groups[(str(market),str(period)+(" \u00b7 "+scope if scope else ""),str(r.get("line") if r.get("line") is not None else ""),str(r.get("market") or r.get("market_name") or ""))].append(r)
     sections=[]
@@ -213,16 +212,16 @@ def odds_html(e,p,odds,official=None,own=None):
             if not hist_html: hist_html="\u2014"
             close = verified_close(r,date(e.get("date"))) if e.get("date") else None
             closing = number((close or {}).get("price") if e.get("date") else r.get("closing_decimal_odds"))
-            close_cell = "—"
+            close_cell = "â"
             if closing and closing >= 1 and not r.get("is_live"):
                 close_cell = f"<b>{closing:.2f}</b>"
                 if close:
-                    close_cell += f'<small>{esc(time_str(close["at"]))} · Öğrenildi {esc(time_str(close.get("learned")))}</small>'
+                    close_cell += f'<small>{esc(time_str(close["at"]))} Â· ÃÄrenildi {esc(time_str(close.get("learned")))}</small>'
                 elif date(r.get("closing_at")):
                     close_cell += f'<small style="display:block">{esc(time_str(r["closing_at"]))}</small>'
             body.append([f'<span class="{row_class}">{esc(outcome_label(r.get("outcome")))+ (f'<small class="source-code">{esc(r.get("outcome"))}</small>' if outcome_label(r.get("outcome"))=="Di\u011fer se\u00e7enek" else "")}</span>',fmt(opening),fmt(prev),f'<b class="{row_class}">{fmt(price)}</b>',delta,close_cell,fmt(r.get("bookmaker_count")),hist_html])
         sections.append(f'<details class="odds-group" {"open" if m=="Ma\u00e7 sonucu" else ""}><summary>{esc(m)} \u00b7 {esc(period)} {esc(line)}</summary>'+(f'<p class="muted">Sa\u011flay\u0131c\u0131n\u0131n oran t\u00fcr\u00fc kodu: {esc(source_code)}</p>' if m=="Di\u011fer oran t\u00fcr\u00fc" else "")+f'{table(["Se\u00e7enek","A\u00e7\u0131l\u0131\u015f","\u00d6nceki","Son oran","\u0394","Kapan\u0131\u015f","\u015eirket","G\u00f6zlenen de\u011fi\u015fimler"],body)}</details>')
-    return '<p class="muted">Son oran maç içinde değişebilir. <b>Kapanış</b> şirketlerin maç öncesi son oranlarının ortalamasıdır. Kaynak henüz bildirmediyse veya veri yoksa — gösterilir. Gözlenen değişimler yalnızca sistemin kaydettiği fiyatları içerir.</p>'+''.join(sections)
+    return '<p class="muted">Son oran maÃ§ iÃ§inde deÄiÅebilir. <b>KapanÄ±Å</b> Åirketlerin maÃ§ Ã¶ncesi son oranlarÄ±nÄ±n ortalamasÄ±dÄ±r. Kaynak henÃ¼z bildirmediyse veya veri yoksa â gÃ¶sterilir. GÃ¶zlenen deÄiÅimler yalnÄ±zca sistemin kaydettiÄi fiyatlarÄ± iÃ§erir.</p>'+''.join(sections)
 def draw_form(rows,team):
     rows=rows[:5]
     return '<div class="formstrip">'+''.join(smallbadge(side_result(x,team)[0]) for x in rows)+'</div>'+match_rows(rows,team=team)
