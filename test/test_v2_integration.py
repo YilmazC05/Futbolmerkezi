@@ -151,7 +151,7 @@ class Prices(unittest.TestCase):
         self.assertEqual((p["price"],p["age_seconds"]),(2,3600))
 
     def test_bad_data(self):
-        for kw in [dict(is_live=True),dict(is_live=None),dict(period=None),dict(period="HT"),
+        for kw in [dict(is_live=True),dict(is_live=None),dict(period="unknown"),dict(period="HT"),
                    dict(scope="latest"),dict(decimal_odds=1),dict(decimal_odds=float("inf")),
                    dict(updated_at=T.isoformat()),dict(updated_at="bad")]:
             self.q.clear()
@@ -241,6 +241,8 @@ class Workflow(unittest.TestCase):
         s,e=fixture()
         update_independent(s,T-H)
         s.update(synced=(T-H).isoformat(),seasons={"T1":"1"})
+        s["matches"]["nodate"] = dict(e,id="nodate",date=None)
+        s["picks"]["nodate"] = dict(kind="observed",observed=(T-H).isoformat())
         # Keep production minima intact; fill with synthetic IDs.
         for k,n in g["minimum"].items():
             for i in range(n):

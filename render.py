@@ -4,7 +4,7 @@ import html, shutil, math
 from collections import defaultdict, Counter
 from pathlib import Path
 from core import *
-from markets import grade, normalized_quote, bsd_candidates, GROUPS, title as market_title, code as market_code
+from markets import quote_period, grade, normalized_quote, bsd_candidates, GROUPS, title as market_title, code as market_code
 from model import score_matrix
 from forecast_archive import current
 from odds_snapshot import closing as verified_close, snapshot
@@ -193,8 +193,7 @@ def odds_html(e,p,odds,official=None,own=None):
     groups=defaultdict(list)
     for r in odds.values():
         market=market_label(r.get("market"),r.get("market_name"))
-        period=r.get("period") or "Tam ma\u00e7"
-        period=market_period(period)
+        period=market_period(quote_period(r))
         scope={"pre-match":"ma\u00e7 \u00f6ncesi","latest":"son g\u00f6r\u00fclen"}.get(r.get("scope"),"")
         groups[(str(market),str(period)+(" \u00b7 "+scope if scope else ""),str(r.get("line") if r.get("line") is not None else ""),str(r.get("market") or r.get("market_name") or ""))].append(r)
     sections=[]

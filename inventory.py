@@ -70,8 +70,7 @@ def count(s, event):
         if closing(r,kick):out["closing"]=1
         if snapshot(r,kick):
             out["pre"]=1
-            if r.get("period") is not None and str(r["period"]).strip():
-                available.add(normalized_quote(r))
+            available.add(normalized_quote(r))
     for label,m,line,options in GROUPS:
         if all(f"FT|{m}|{line}|{o}" in available for o in options):
             out[label]=1

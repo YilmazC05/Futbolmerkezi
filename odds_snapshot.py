@@ -2,9 +2,13 @@
 import math
 from core import number, norm
 from forecast_archive import instant
-from markets import normalized_quote
+from markets import normalized_quote, quote_period
 
 RESULTS = tuple("FT|1x2||" + o for o in "HDA")
+
+
+COMPARED = frozenset(RESULTS + ("FT|ou|2.5|O", "FT|ou|2.5|U", "FT|btts||Y", "FT|btts||N"))
+MAX_CHANGES = 30
 
 
 def price(value):
@@ -13,9 +17,9 @@ def price(value):
 
 
 def eligible(r):
-    return (r.get("is_live") is False and bool(r.get("period"))
+    return (r.get("is_live") is False and not isinstance(r.get("period"), bool)
             and (norm(r.get("market")) != "1x2" or
-                 norm(r["period"]) in ("fulltime", "ft", "match")))
+                 norm(quote_period(r)) in ("fulltime", "ft", "match")))
 
 
 def closing(r, kick):
@@ -38,8 +42,11 @@ def closing(r, kick):
 def observations(r, kick, cutoff):
     if not kick or not eligible(r) or r.get("scope") != "pre-match":
         return None
-    if "pre_history" in r:
-        points = (x for x in r["pre_history"] if instant(x["kickoff"]) == kick)
+    if "pre_history" in r or "pre_latest" in r or r.get("pre_checked"):
+        saved = list(r.get("pre_history", []))
+        if r.get("pre_latest"):
+            saved.append(r["pre_latest"])
+        points = (x for x in saved if instant(x["kickoff"]) == kick)
     else:
         # Legacy history records local price changes, not provider update times.
         seen = instant(r.get("last_observed_at"))
@@ -61,21 +68,40 @@ def pre(r, kick, cutoff):
 
 
 def capture(p, old, event, seen):
+    # Retain existing protected data even on a date-less provider update.
+    for name in ("pre_history", "pre_latest", "close_snapshot", "pre_checked"):
+        if name in old:
+            p[name] = old[name]
     kick = instant(event.get("date"))
     if not kick or not eligible(p):
+        if p.get("scope") == "pre-match":
+            p["pre_checked"] = True
         return
     if p["scope"] == "pre-match":
+        p["pre_checked"] = True
+        key = normalized_quote(p)
+        track = key in COMPARED and (p.get("bookmaker_slug") or "consensus") == "consensus"
         history = list(old.get("pre_history", []))
-        if "pre_history" not in old:
-            for prior in observations(old, kick, seen):
-                if not history or history[-1]["at"] != prior["at"]:
-                    history.append(dict(prior, kickoff=kick.isoformat()))
+
+        def remember(point):
+            # Immutable prefix, including pre-existing lists longer than the cap.
+            # The newest verified observation remains available even at capacity.
+            if track and len(history) < MAX_CHANGES and (
+                    not history or instant(history[-1]["kickoff"]) != kick
+                    or price(history[-1]["price"]) != price(point["price"])):
+                history.append(point)
+            p["pre_latest"] = point
+
+        if "pre_history" not in old and not old.get("pre_checked"):
+            for prior in sorted(observations(old, kick, seen), key=lambda x:instant(x["at"])):
+                remember(dict(prior, kickoff=kick.isoformat()))
         updated = instant(p.get("updated_at"))
         value = price(p["decimal_odds"])
-        if (event["status"] == "upcoming" and seen < kick and value
+        if (key and event["status"] == "upcoming" and seen < kick and value
                 and (not p["updated_at"] or updated and updated <= seen)):
-            history.append(dict(at=seen.isoformat(), price=value, kickoff=kick.isoformat()))
-        p["pre_history"] = history
+            remember(dict(at=seen.isoformat(), price=value, kickoff=kick.isoformat()))
+        if track:
+            p["pre_history"] = history
     prior = closing(old, kick)
     new = closing(p, kick)
     if prior and (not new or instant(prior["at"]) >= instant(new["at"])):
