@@ -68,7 +68,7 @@ def train(prior,cut):
         for a,b,x,y,age,z in rows:
             w=2**(-age/half)
             for rating,mult in [(rates,1),(strong,min(2,sqrt(max(1,abs(x-y)))))]:
-                delta=20*mult*((1 if x>y else .5 if x==y else 0)-1/(1+10**((rating[b]-rating[a]-(0 if z else 55))/400)))
+                delta=20*mult*(w if half!=180 else 1)*((1 if x>y else .5 if x==y else 0)-1/(1+10**((rating[b]-rating[a]-(0 if z else 55))/400)))
                 rating[a]+=delta;rating[b]-=delta
             team[a].append((0,x,y,w));team[b].append((1,y,x,w))
         models[half]=(rates,strong,team)
