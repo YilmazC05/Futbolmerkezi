@@ -62,15 +62,102 @@ def public_pick(s,e):
     return s.get("official_calls",{}).get(e["id"])
 def own_pick(s,e):
     return (current(s,e) or {}).get("main")
+def hybrid(s,e):
+    return current({"forecast_archive":s.get("hyb_archive",{})},e)
+
+def hybrid_panel(s,e):
+    p = hybrid(s,e)
+    if not p:
+        return muted("Bu maÃ§ iÃ§in maÃ§ Ã¶ncesi HYB kaydÄ± yok.")
+    main = p["main"]
+    rows = [[selection_badge(e,x),f'%{x["prob"]:.2f}',fmt(x.get("price"))] for x in p["markets"]]
+    return (f'<div class="model-top">{selection_badge(e,main)}<strong>%{main["prob"]:.2f}</strong></div>'
+            '<p>DixonâColes ve Elo olasÄ±lÄ±klarÄ±nÄ±n eÅit aÄÄ±rlÄ±klÄ± ortalamasÄ±. Yedi seÃ§enek arasÄ±ndan en yÃ¼ksek olasÄ±lÄ±k seÃ§ilir.</p>'
+            +table(["SeÃ§enek","MaÃ§ Ã¶ncesi olasÄ±lÄ±k","Oran"],rows)
+            +f'<p class="muted">KayÄ±t {time_str(p["observed"])} Â· {p["league_n"]} lig maÃ§Ä± Â· HYB-1</p>')
+
+def second_half_ready(e):
+    if e.get("status")!="live":return False
+    if any(type(e.get(k)) is not int or e[k]<0 for k in ("hs","as","hh","ah")):return False
+    if e["hh"]>e["hs"] or e["ah"]>e["as"]:return False
+    period = norm(e.get("period") or "")
+    if period in ("2","2h","h2","secondhalf","2ndhalf","half2"):
+        return e.get("minute") is None or (integer(e.get("minute")) or 0)>=45
+    # When period is absent require both a completed half score and a running minute.
+    return not period and 46<=(integer(e.get("minute")) or 0)<=90
+
+def waiting_options(s,e):
+    from forecast_archive import instant
+    if not second_half_ready(e):return []
+    kick = instant(e.get("date"))
+    if not kick:return []
+    eid = e["id"]
+    result = {}
+    for name,p,source in (
+        ("Ana Model",public_pick(s,e),"call"),
+        ("Ana Model Â· ek",s.get("picks",{}).get(eid),"extra"),
+        ("DixonâColes",current(s,e),"local"),
+        ("HYB",hybrid(s,e),"local")):
+        if not p or p.get("kind")!="observed":continue
+        seen = instant(p.get("observed"))
+        if not seen or seen>=kick:continue
+        if p.get("kickoff") and instant(p["kickoff"])!=kick:continue
+        items = [p] if source=="call" else bsd_candidates(p) if source=="extra" else p.get("markets",[])
+        for x in items:
+            key = x.get("key","")
+            prob = number(x.get("prob"))
+            if prob is None or not 80<prob<=100 or key.count("|")!=3:continue
+            period,market,line,out = key.split("|")
+            if period not in ("FT","SH"):continue
+            if market in ("ou","teamh","teama"):
+                if out!="O" or number(line) is None:continue
+            elif market=="btts":
+                if out!="Y":continue
+            elif market not in ("1x2","dc"):continue
+            if market_condition(key,e["hs"],e["as"],e["hh"],e["ah"]) is not False:continue
+            if source=="extra" and ("Ana Model",key) in result:continue
+            label = market_title(key)
+            if market in ("teamh","teama") and line=="0.5":
+                label = ("Ä°kinci yarÄ± " if period=="SH" else "")+("Ev sahibi" if market=="teamh" else "Deplasman")+" gol atar"
+            result[name,key] = (prob,name,label)
+    return sorted(result.values(),reverse=True)
+
+def second_half_page(s,events):
+    cards=[]
+    for e in events:
+        options=waiting_options(s,e)
+        if not options:continue
+        stats=((s.get("details",{}).get(e["id"],{}).get("stats") or {}).get("stats") or {})
+        reds=[]
+        for side,team in (("home","home"),("away","away")):
+            count=integer((stats.get(side) or {}).get("red_cards"))
+            if count and count>0:reds.append(f'{esc(e[team])} Â· {count} kÄ±rmÄ±zÄ± kart')
+        alert='<p style="color:#a12e32">'+ " Â· ".join(reds)+'</p>' if reds else ""
+        minute=integer(e.get("minute"))
+        clock_text=f"{minute}â²" if minute is not None else "2. yarÄ±"
+        head=(f'<a href="matches/{esc(e["id"])}.html"><b>{esc(e["home"])} {score(e)} {esc(e["away"])}</b></a>'
+              f' Â· {clock_text} Â· Ä°Y {e["hh"]}â{e["ah"]}')
+        rows=[[esc(label),f"<b>%{prob:.2f}</b>",esc(name)] for prob,name,label in options]
+        cards.append((options[0][0],panel(head,alert+table(["Beklenen","MaÃ§ Ã¶ncesi","Model"],rows))))
+    return ('<h1>2. YarÄ± Â· %80 Ã¼zeri</h1><p>MaÃ§ Ã¶ncesinde %80âi aÅan ve son skorda henÃ¼z gerÃ§ekleÅmeyen seÃ§enekler. '
+            'YalnÄ±zca ilk yarÄ± skoru ve gÃ¼ncel skoru bulunan canlÄ± maÃ§lar gÃ¶sterilir.</p>'
+            '<p class="muted">YÃ¼zdeler maÃ§ Ã¶ncesine aittir. Skor, dakika ve kart bilgileri son gÃ¼ncellemeye baÄlÄ±dÄ±r. '
+            'Gol Ã¼stÃ¼, takÄ±m golÃ¼, KG Var, maÃ§ sonucu ve Ã§ifte Åans takip edilir.</p>'
+            +(''.join(body for _,body in sorted(cards,reverse=True)) if cards else
+              panel("Åu anda eÅleÅen maÃ§ yok",muted("Son gÃ¼ncellemede tÃ¼m koÅullarÄ± saÄlayan kayÄ±t bulunmadÄ±."))))
+
+
 def dual_pick(s,e,wide=False):
-    a=public_pick(s,e); b=own_pick(s,e)
+    a=public_pick(s,e); b=own_pick(s,e); h=hybrid(s,e)
     def line(label,x,kind,main):
         badge=selection_badge(e,x,kind)
         if not x:badge='<span class="pick unknown">'+("Yay\u0131mlanm\u0131\u015f se\u00e7im yok / do\u011frulanamad\u0131" if main else "Yeterli veri yok / kay\u0131t yok")+'</span>'
         info=f'%{x["prob"]:.1f}'+(f' \u00b7 {fmt(x.get("price"))}' if x.get("price") is not None else "") if x else ""
         if main and x and x.get("additional_count"):info+=f' \u00b7 +{x["additional_count"]}'
         return f'<div class="pick-line {"primary" if main else "secondary"}"><span class="pick-label">{esc(label)}</span>{badge}<small>{esc(info)}</small></div>'
-    return '<div class="dual-picks'+(" wide" if wide else "")+'">'+line("Ana Model",a,(a or {}).get("kind","unknown"),True)+line("Dixon\u2013Coles",b,"observed",False)+'</div>'
+    third = line("HYB Â· Deney",h["main"] if h else None,"observed",False)
+    third = third.replace('class="pick-line secondary"', 'class="pick-line hybrid"')
+    return '<div class="dual-picks'+(" wide" if wide else "")+'">'+line("Ana Model",a,(a or {}).get("kind","unknown"),True)+line("Dixon\u2013Coles",b,"observed",False)+third+'</div>'
 def official_html(s,e,p):
     x=public_pick(s,e)
     if not x:
@@ -110,21 +197,21 @@ def forecast_note(item, version=None):
         if gap < 3:
             tone, title = "neutral", "Uyumlu"
         elif gap < 6:
-            tone, title = "mild", "Hafif ayrışma"
+            tone, title = "mild", "Hafif ayrÄ±Åma"
         elif gap <= 10:
-            tone, title = "medium", "Belirgin ayrışma"
+            tone, title = "medium", "Belirgin ayrÄ±Åma"
         else:
-            tone, title = "large", "Yüksek ayrışma"
-        direction = "yüksek" if delta > 0 else "düşük"
+            tone, title = "large", "YÃ¼ksek ayrÄ±Åma"
+        direction = "yÃ¼ksek" if delta > 0 else "dÃ¼ÅÃ¼k"
         points = f"{gap:.2f}".replace(".", ",")
-        detail = f"Model piyasadan {points} puan {direction}" if gap else "Model ve piyasa eşit"
-        notes.append(f'<div class="fm-gap fm-{tone}"><b>{title}</b> · {detail}</div>')
+        detail = f"Model piyasadan {points} puan {direction}" if gap else "Model ve piyasa eÅit"
+        notes.append(f'<div class="fm-gap fm-{tone}"><b>{title}</b> Â· {detail}</div>')
     history = _CORE_HISTORY.get(item.get("key")) if version == "FM-DC-PROTOTYPE-2.0" else None
     if history:
         n, predicted, actual, diff = history
-        notes.append(f'<details class="fm-gap fm-history"><summary>Geçmiş testte model {diff} puan fazla güvenmiş</summary>'
-                     f'2025/26 ve 2026/27 testinde bu seçeneğin ilk tercih olduğu {n} maçta '
-                     f'ortalama tahmin %{predicted}, gerçekleşme %{actual}. Bu fark bu maçın olasılığından düşülmez.</details>')
+        notes.append(f'<details class="fm-gap fm-history"><summary>GeÃ§miÅ testte model {diff} puan fazla gÃ¼venmiÅ</summary>'
+                     f'2025/26 ve 2026/27 testinde bu seÃ§eneÄin ilk tercih olduÄu {n} maÃ§ta '
+                     f'ortalama tahmin %{predicted}, gerÃ§ekleÅme %{actual}. Bu fark bu maÃ§Ä±n olasÄ±lÄ±ÄÄ±ndan dÃ¼ÅÃ¼lmez.</details>')
     return "".join(notes)
 
 def independent_html(s,e):
@@ -147,23 +234,23 @@ def independent_html(s,e):
         allgroups.append(f'<details class="odds-group"><summary>{esc(GROUPS[group].replace("marketleri","se\u00e7enekleri").replace("marketler","se\u00e7enekler"))} \u00b7 {len(items)} olas\u0131l\u0131k</summary>'+table(["Se\u00e7enek","Dixon\u2013Coles (%)","Ma\u00e7 \u00f6ncesi oran","Oranlardan hesaplanan ihtimal (%)"],[[esc(x["label"]),fmt(x["prob"]),fmt(x.get("price")),fmt(x.get("market_prob"))] for x in items], 'fm-forecast', [forecast_note(x) for x in items])+'</details>')
     archive=s.get("forecast_archive",{}).get(e["id"],{})
     first=archive.get("first")
-    info="Kilitli" if archive.get("locked") else "Son kayıt"
+    info="Kilitli" if archive.get("locked") else "Son kayÄ±t"
     if first:
-        label="06.00–06.59" if archive.get("first_window")=="06" else "Geç kayıt"
-        info+=f' · İlk ({label}) {esc(time_str(first["observed"]))} · {esc(market_title(first["main"]["key"]))} %{fmt(first["main"]["prob"])}'
+        label="06.00â06.59" if archive.get("first_window")=="06" else "GeÃ§ kayÄ±t"
+        info+=f' Â· Ä°lk ({label}) {esc(time_str(first["observed"]))} Â· {esc(market_title(first["main"]["key"]))} %{fmt(first["main"]["prob"])}'
         info+=selection_badge(e,first["main"])
     ages=p.get("prices_1x2",{})
     if ages:
-        info+=" · Oran yaşı (dk) "+", ".join(f'{esc(market_title(k))} {int(v["age_seconds"]//60)}' for k,v in ages.items())
+        info+=" Â· Oran yaÅÄ± (dk) "+", ".join(f'{esc(market_title(k))} {int(v["age_seconds"]//60)}' for k,v in ages.items())
     if "xg_n" in p:
-        info+=f' · Ölçülen xG içeren maç {p["xg_n"]} · Veri kesimi {esc(time_str(p["training_cutoff"]))}'
-    return f'<p>{info}</p><p class="muted">Ma\u00e7 \u00f6ncesi son kay\u0131t: {esc(time_str(p["observed"]))} \u00b7 {esc(p["version"])} \u00b7 Lig \u00f6rneklemi {esc(p["league_n"])} ma\u00e7 \u00b7 Yar\u0131 skoru \u00f6rneklemi {esc(p["half_n"])} ma\u00e7.</p>'+'<p class="model-explain"><b>Dixon\u2013Coles (Futbol Merkezi):</b> Ge\u00e7mi\u015f form ve gol da\u011f\u0131l\u0131m\u0131ndan hesaplanan ihtimal. <b>Oranlardan hesaplanan ihtimal:</b> Ayn\u0131 se\u00e7enek i\u00e7in bahis oranlar\u0131ndan \u015firket marj\u0131 ar\u0131nd\u0131r\u0131larak \u00e7\u0131kar\u0131lan ihtimal. \u0130kisi de kesinlik de\u011fildir. Renkler yalnızca olasılık farkını gösterir. Büyük fark, modelin daha doğru olduğu anlamına gelmez.</p>'+ranks+matrix_html(p)+diagnostics+'<h3>Se\u00e7imin a\u00e7\u0131klamas\u0131</h3><p>Ge\u00e7mi\u015f sonu\u00e7lardan zaman a\u011f\u0131rl\u0131kl\u0131 h\u00fccum ve savunma g\u00fc\u00e7leri elde edildi. \u0130\u00e7 saha/deplasman ve son be\u015f formu hesaba kat\u0131ld\u0131. \u00d6l\u00e7\u00fclen xG bulunan ma\u00e7larda skor ve xG birlikte kullan\u0131ld\u0131. Lig ortalamas\u0131na do\u011fru d\u00fczeltme ve Poisson skor da\u011f\u0131l\u0131m\u0131na sabit Dixon\u2013Coles d\u00fc\u015f\u00fck skor d\u00fczeltmesi uyguland\u0131. Yar\u0131 ve birle\u015fik se\u00e7enekler ayn\u0131 skor da\u011f\u0131l\u0131m\u0131ndan t\u00fcretildi. Oranlar yaln\u0131zca kar\u015f\u0131la\u015ft\u0131rma i\u00e7in kullan\u0131l\u0131r; Dixon\u2013Coles olas\u0131l\u0131k hesab\u0131na girmez.</p><p class="muted">Model hen\u00fcz ge\u00e7mi\u015fe d\u00f6n\u00fck ba\u011f\u0131ms\u0131z test ile ayarlanmad\u0131. Dixon\u2013Coles modelinin temel se\u00e7imi temel se\u00e7eneklerin en y\u00fcksek olas\u0131l\u0131\u011f\u0131d\u0131r. Di\u011fer kategoriler ayr\u0131 g\u00f6sterilir.</p>'+''.join(allgroups)
+        info+=f' Â· ÃlÃ§Ã¼len xG iÃ§eren maÃ§ {p["xg_n"]} Â· Veri kesimi {esc(time_str(p["training_cutoff"]))}'
+    return f'<p>{info}</p><p class="muted">Ma\u00e7 \u00f6ncesi son kay\u0131t: {esc(time_str(p["observed"]))} \u00b7 {esc(p["version"])} \u00b7 Lig \u00f6rneklemi {esc(p["league_n"])} ma\u00e7 \u00b7 Yar\u0131 skoru \u00f6rneklemi {esc(p["half_n"])} ma\u00e7.</p>'+'<p class="model-explain"><b>Dixon\u2013Coles (Futbol Merkezi):</b> Ge\u00e7mi\u015f form ve gol da\u011f\u0131l\u0131m\u0131ndan hesaplanan ihtimal. <b>Oranlardan hesaplanan ihtimal:</b> Ayn\u0131 se\u00e7enek i\u00e7in bahis oranlar\u0131ndan \u015firket marj\u0131 ar\u0131nd\u0131r\u0131larak \u00e7\u0131kar\u0131lan ihtimal. \u0130kisi de kesinlik de\u011fildir. Renkler yalnÄ±zca olasÄ±lÄ±k farkÄ±nÄ± gÃ¶sterir. BÃ¼yÃ¼k fark, modelin daha doÄru olduÄu anlamÄ±na gelmez.</p>'+ranks+matrix_html(p)+diagnostics+'<h3>Se\u00e7imin a\u00e7\u0131klamas\u0131</h3><p>Ge\u00e7mi\u015f sonu\u00e7lardan zaman a\u011f\u0131rl\u0131kl\u0131 h\u00fccum ve savunma g\u00fc\u00e7leri elde edildi. \u0130\u00e7 saha/deplasman ve son be\u015f formu hesaba kat\u0131ld\u0131. \u00d6l\u00e7\u00fclen xG bulunan ma\u00e7larda skor ve xG birlikte kullan\u0131ld\u0131. Lig ortalamas\u0131na do\u011fru d\u00fczeltme ve Poisson skor da\u011f\u0131l\u0131m\u0131na sabit Dixon\u2013Coles d\u00fc\u015f\u00fck skor d\u00fczeltmesi uyguland\u0131. Yar\u0131 ve birle\u015fik se\u00e7enekler ayn\u0131 skor da\u011f\u0131l\u0131m\u0131ndan t\u00fcretildi. Oranlar yaln\u0131zca kar\u015f\u0131la\u015ft\u0131rma i\u00e7in kullan\u0131l\u0131r; Dixon\u2013Coles olas\u0131l\u0131k hesab\u0131na girmez.</p><p class="muted">Model hen\u00fcz ge\u00e7mi\u015fe d\u00f6n\u00fck ba\u011f\u0131ms\u0131z test ile ayarlanmad\u0131. Dixon\u2013Coles modelinin temel se\u00e7imi temel se\u00e7eneklerin en y\u00fcksek olas\u0131l\u0131\u011f\u0131d\u0131r. Di\u011fer kategoriler ayr\u0131 g\u00f6sterilir.</p>'+''.join(allgroups)
 def smallbadge(r):
     return f'<span class="form {r}">{r}</span>'
 def meta_score(e): return fmt(e.get("meta",{}).get("extra_time_score")) if e.get("meta",{}).get("extra_time_score") else ""
 def page(title,body,root="./",active="matches",updated="",demo=False):
-    return f'''<!doctype html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)} \u00b7 Futbol Merkezi</title><link rel="stylesheet" href="{root}assets/style.css"></head><body>
-<header class="topbar"><a class="brand" href="{root}index.html"><span class="mark">FM</span> Futbol Merkezi</a><nav><a class="{"active" if active=="matches" else ""}" href="{root}index.html">Ma\u00e7lar</a><a class="{"active" if active=="performance" else ""}" href="{root}performance.html">Model performans\u0131</a><a class="{"active" if active=="coverage" else ""}" href="{root}coverage.html">Veri kapsam\u0131</a></nav><span class="source">G\u00fcncelleme: {esc(time_str(updated))}</span></header>
+    return f'''<!doctype html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)} \u00b7 Futbol Merkezi</title><link rel="stylesheet" href="{root}assets/style.css"><style>.pick-line.hybrid{{background:#f6f2ff;border-color:#ded4f5}}.hybrid .pick-label{{color:#624398}}.dual-picks.wide .hybrid{{grid-column:1/-1}}.topbar nav{{flex-wrap:wrap}}@media(max-width:600px){{.topbar nav{{gap:0 12px}}.topbar nav a{{font-size:11px}}}}</style></head><body>
+<header class="topbar"><a class="brand" href="{root}index.html"><span class="mark">FM</span> Futbol Merkezi</a><nav><a class="{"active" if active=="matches" else ""}" href="{root}index.html">Ma\u00e7lar</a><a class="{"active" if active=="second" else ""}" href="{root}second.html">2. YarÄ±</a><a class="{"active" if active=="performance" else ""}" href="{root}performance.html">Model performans\u0131</a><a class="{"active" if active=="coverage" else ""}" href="{root}coverage.html">Veri kapsam\u0131</a></nav><span class="source">G\u00fcncelleme: {esc(time_str(updated))}</span></header>
 {"<div class='demo'>\u00d6RNEK VER\u0130 \u2014 ger\u00e7ek ma\u00e7 veya tahmin de\u011fildir</div>" if demo else ""}
 <main class="shell">{body}</main><footer>90 dakika sonucu \u00b7 T\u00fcrkiye saati \u00b7 Yaln\u0131zca istatistiksel de\u011ferlendirme. Resm\u00ee lig verisi de\u011fildir. G\u00fcncellemeler gecikebilir.<details><summary style="cursor:pointer;margin-top:8px">Veri kaynaklar\u0131 ve y\u00f6ntem</summary><p>Ana Model tahminleri, ma\u00e7 verileri ve sa\u011flay\u0131c\u0131 olas\u0131l\u0131klar\u0131: <a class="source-link" href="https://sports.bzzoiro.com/" rel="noopener noreferrer" target="_blank">Bzzoiro Sports Data (BSD)</a>. <a class="source-link" href="https://sports.bzzoiro.com/predictions/" rel="noopener noreferrer" target="_blank">Tahmin kayna\u011f\u0131</a> \u00b7 <a class="source-link" href="https://sports.bzzoiro.com/docs/api-license/" rel="noopener noreferrer" target="_blank">Veri lisans\u0131</a>.</p><p>Dixon\u2013Coles, Futbol Merkezi taraf\u0131ndan hesaplanan ba\u011f\u0131ms\u0131z, zaman a\u011f\u0131rl\u0131kl\u0131 Poisson\u2013Dixon\u2013Coles modelidir.</p></details></footer><script src="{root}assets/app.js" defer></script></body></html>'''
 def board_prices(e, odds):
@@ -213,16 +300,16 @@ def odds_html(e,p,odds,official=None,own=None):
             if not hist_html: hist_html="\u2014"
             close = verified_close(r,date(e.get("date"))) if e.get("date") else None
             closing = number((close or {}).get("price") if e.get("date") else r.get("closing_decimal_odds"))
-            close_cell = "—"
+            close_cell = "â"
             if closing and closing >= 1 and not r.get("is_live"):
                 close_cell = f"<b>{closing:.2f}</b>"
                 if close:
-                    close_cell += f'<small>{esc(time_str(close["at"]))} · Öğrenildi {esc(time_str(close.get("learned")))}</small>'
+                    close_cell += f'<small>{esc(time_str(close["at"]))} Â· ÃÄrenildi {esc(time_str(close.get("learned")))}</small>'
                 elif date(r.get("closing_at")):
                     close_cell += f'<small style="display:block">{esc(time_str(r["closing_at"]))}</small>'
             body.append([f'<span class="{row_class}">{esc(outcome_label(r.get("outcome")))+ (f'<small class="source-code">{esc(r.get("outcome"))}</small>' if outcome_label(r.get("outcome"))=="Di\u011fer se\u00e7enek" else "")}</span>',fmt(opening),fmt(prev),f'<b class="{row_class}">{fmt(price)}</b>',delta,close_cell,fmt(r.get("bookmaker_count")),hist_html])
         sections.append(f'<details class="odds-group" {"open" if m=="Ma\u00e7 sonucu" else ""}><summary>{esc(m)} \u00b7 {esc(period)} {esc(line)}</summary>'+(f'<p class="muted">Sa\u011flay\u0131c\u0131n\u0131n oran t\u00fcr\u00fc kodu: {esc(source_code)}</p>' if m=="Di\u011fer oran t\u00fcr\u00fc" else "")+f'{table(["Se\u00e7enek","A\u00e7\u0131l\u0131\u015f","\u00d6nceki","Son oran","\u0394","Kapan\u0131\u015f","\u015eirket","G\u00f6zlenen de\u011fi\u015fimler"],body)}</details>')
-    return '<p class="muted">Son oran maç içinde değişebilir. <b>Kapanış</b> şirketlerin maç öncesi son oranlarının ortalamasıdır. Kaynak henüz bildirmediyse veya veri yoksa — gösterilir. Gözlenen değişimler yalnızca sistemin kaydettiği fiyatları içerir.</p>'+''.join(sections)
+    return '<p class="muted">Son oran maÃ§ iÃ§inde deÄiÅebilir. <b>KapanÄ±Å</b> Åirketlerin maÃ§ Ã¶ncesi son oranlarÄ±nÄ±n ortalamasÄ±dÄ±r. Kaynak henÃ¼z bildirmediyse veya veri yoksa â gÃ¶sterilir. GÃ¶zlenen deÄiÅimler yalnÄ±zca sistemin kaydettiÄi fiyatlarÄ± iÃ§erir.</p>'+''.join(sections)
 def draw_form(rows,team):
     rows=rows[:5]
     return '<div class="formstrip">'+''.join(smallbadge(side_result(x,team)[0]) for x in rows)+'</div>'+match_rows(rows,team=team)
@@ -402,7 +489,7 @@ def detail_page(s,e,all_rows,by_team=None,ranks=None):
     out+='<div id="odds">'+panel("T\u00fcm eri\u015filebilen oranlar ve de\u011fi\u015fimleri",odds_html(e,p,odds,public_pick(s,e),own_pick(s,e)))+'</div>'
     out+='<div id="stats">'+panel("Ma\u00e7 i\u00e7i veriler",current_stats(det))+'</div>'
     if det.get("incidents"):out+=panel("Ma\u00e7 olaylar\u0131",generic_data(det["incidents"]))
-    out+='<div id="prediction">'+panel("Ana Model",official_html(s,e,p))+panel("Dixon\u2013Coles",independent_html(s,e))+panel("Ana Model \u00b7 Di\u011fer olas\u0131l\u0131klar",predictions_html(e,p,odds))+'</div>'
+    out+='<div id="prediction">'+panel("Ana Model",official_html(s,e,p))+panel("Dixon\u2013Coles",independent_html(s,e))+panel("HYB Â· Deneysel",hybrid_panel(s,e))+panel("Ana Model \u00b7 Di\u011fer olas\u0131l\u0131klar",predictions_html(e,p,odds))+'</div>'
     return out
 def listing(s,config,events,days,target,root):
     by=defaultdict(list)
@@ -487,11 +574,11 @@ def prior_ranks(events):
             batch = list(group)
             # Stable ties follow input order, including out-of-order imports.
             order = sorted(records, key=lambda k: (*records[k][:3], -first[k]), reverse=True)
-            table = {k: f"{n}. · {records[k][0]} puan ({records[k][3]} maç)"
+            table = {k: f"{n}. Â· {records[k][0]} puan ({records[k][3]} maÃ§)"
                      for n, k in enumerate(order, 1)}
             for _, pos, e in batch:
                 teams = (e["home_id"], e["away_id"])
-                ranks[e["id"]] = {k: table.get(k, "—") for k in teams}
+                ranks[e["id"]] = {k: table.get(k, "â") for k in teams}
                 if finished(e):
                     for side, tid in enumerate(teams):
                         first[tid] = min(first.get(tid, 2*pos+side), 2*pos+side)
@@ -529,7 +616,7 @@ class FinishedPages:
         key = digest([self.version, e, ranks, self.team[e["home_id"]], self.team[e["away_id"]],
                       self.tables.get(e["code"]+":"+e["season"]), s.get("referees", {}).get(str(rid)),
                       [s.get(k, {}).get(eid) for k in ("odds", "picks", "official_calls",
-                                                       "own_picks", "forecast_archive")]]).encode()
+                                                       "own_picks", "forecast_archive", "hyb_archive")]]).encode()
         path = self.folder / digest(eid)
         try:
             data = path.read_bytes()
@@ -582,5 +669,6 @@ def build(s,config,dest,demo=False,cache_dir=None):
         (dest/"matches"/(e["id"]+".html")).write_text(page(e["home"]+" \u2013 "+e["away"],body,root="../",**kw),encoding="utf-8")
     if cache:
         print(f"HTML cache hits {cache.hits}/{sum(finished(e) for e in events)}")
+    (dest/"second.html").write_text(page("2. YarÄ±",second_half_page(s,events),active="second",**kw),encoding="utf-8")
     (dest/"performance.html").write_text(page("Model performans\u0131",performance(s,events),active="performance",**kw),encoding="utf-8")
     (dest/"coverage.html").write_text(page("Veri kapsam\u0131",coverage(s,config,events),active="coverage",**kw),encoding="utf-8")
