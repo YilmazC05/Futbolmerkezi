@@ -225,8 +225,8 @@ def emit(s,cfg):
     for (c,day),(cut,n) in sorted(audit.items()):
         print("OFFLINE-v2",c,day,"cutoff",cut,"xG=False","training_n",n)
     assert meta[1]>0
-    report=['# Model deneyleri','OFFLINE-v2 Â· xG yok. Kesim, Ä°stanbul gÃ¼n baÅlangÄ±cÄ±ndan 24 saat ve 1 Âµs Ã¶nce. CanlÄ± DC performansÄ± ayrÄ±dÄ±r.',str(s.get('synced')),str(meta),
-        '|DÃ¶nem|Model|N|DoÄru|GÃ¼ven %|MS doÄru|2,5 doÄru|KG doÄru|MS kayÄ±p|2,5 kayÄ±p|KG kayÄ±p|Brier|',
+    report=['# Model deneyleri','OFFLINE-v2 · xG yok. Kesim, İstanbul gün başlangıcından 24 saat ve 1 µs önce. Canlı DC performansı ayrıdır.',str(s.get('synced')),str(meta),
+        '|Dönem|Model|N|Doğru|Güven %|MS doğru|2,5 doğru|KG doğru|MS kayıp|2,5 kayıp|KG kayıp|Brier|',
         '|---|---|'+'---:|'*10]
     for (period,name),r in sorted(stats.items()):
         n=r['n']

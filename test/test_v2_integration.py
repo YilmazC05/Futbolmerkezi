@@ -296,7 +296,7 @@ class OfflinePipeline(unittest.TestCase):
             self.assertEqual(len(current(reloaded,e)["prices_1x2"]),3)
             sync.build(reloaded,sync.CFG,Path(tmp)/"site")
             page=(Path(tmp)/"site/matches/99.html").read_text()
-            for value in ("Kilitli","GeÃ§ kayÄ±t","Oran yaÅÄ±","Veri kesimi"):
+            for value in ("Kilitli","Geç kayıt","Oran yaşı","Veri kesimi"):
                 self.assertIn(value,page)
 
     def test_retry_only_for_missing(self):

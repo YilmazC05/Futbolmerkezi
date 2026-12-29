@@ -1,4 +1,4 @@
-bservation time and provider closing time are different clocks."""
+"""Observation time and provider closing time are different clocks."""
 import math
 from core import number, norm
 from forecast_archive import instant
