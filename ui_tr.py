@@ -1,4 +1,4 @@
-"""Presentation helpers. Do not invent player identity, starting XI or missing statistics."""
+# Futbol Merkezi - interface translations
 import html, re
 from collections import Counter
 from core import date, first, integer, number, norm, finished
@@ -138,7 +138,7 @@ def missing_for(line,s,e,side):
         out.setdefault(key,p)
     return list(out.values())
 def lineup_html(s,e,det,season_rows,time_str):
-    line=det.get("lineups") or {};status={"confirmed":"Kesinle\u015fmi\u015f kadro","predicted":"Bzzoiro tahmini kadrosu","unavailable":"Kadro yay\u0131mlanmad\u0131"}.get(line.get("lineup_status"),"Kadro hen\u00fcz al\u0131nmad\u0131")
+    line=det.get("lineups") or {};status={"confirmed":"Kesinle\u015fmi\u015f kadro","predicted":"Kaynak tahmini kadro","unavailable":"Kadro yay\u0131mlanmad\u0131"}.get(line.get("lineup_status"),"Kadro hen\u00fcz al\u0131nmad\u0131")
     out=f'<p class="lineup-status">{esc(status)} \u00b7 {esc(time_str(line.get("updated_at")))}</p><p class="muted">Dizili\u015fler temsili saha yerle\u015fimidir; \u00f6l\u00e7\u00fclm\u00fc\u015f konum de\u011fildir. \u0130lk 11, gol ve asist verileri ayn\u0131 sezon ve organizasyondaki ma\u00e7 \u00f6ncesi kay\u0131tlard\u0131r. Bilinmeyen de\u011ferler bo\u015f g\u00f6sterilir.</p>'
     rendered=[]
     for side in ("home","away"):
