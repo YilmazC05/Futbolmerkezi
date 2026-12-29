@@ -1,6 +1,7 @@
 # Futbol Merkezi V2.1 - UI label update
 # Static match-centre renderer...
-import html, shutil, math
+import html, shutil, math, json
+from hashlib import sha256
 from collections import defaultdict, Counter
 from pathlib import Path
 from core import *
@@ -366,15 +367,16 @@ def timing(rows,team,s):
             own=(r["home_id"]==team)==bool(v["is_home"])
             (counts if own else against)[idx]+=1
     return n,counts,against
-def detail_page(s,e,all_rows):
+def detail_page(s,e,all_rows,by_team=None,ranks=None):
     eid=e["id"]; det=s["details"].get(eid,{}); p=s["picks"].get(eid); odds=s["odds"].get(eid,{})
     team_rows={}
     season_rows={}
     for side in ("home","away"):
         tid=e[side+"_id"]; cache=s["teams"].get(tid,{}).get("matches",[])
         # Merge selected schedules with all-competition team fixtures; do not overwrite known league ids.
-        rr={r["id"]:r for r in cache}; rr.update({r["id"]:r for r in all_rows if tid in (r["home_id"],r["away_id"])})
-        team_rows[side]=list(rr.values()); season_rows[side]=previous(all_rows,e,tid,same_league=True)
+        selected = by_team[tid] if by_team is not None else all_rows
+        rr={r["id"]:r for r in cache}; rr.update({r["id"]:r for r in selected if tid in (r["home_id"],r["away_id"])})
+        team_rows[side]=list(rr.values()); season_rows[side]=previous(selected,e,tid,same_league=True)
     ha=previous(team_rows["home"],e,e["home_id"]); aa=previous(team_rows["away"],e,e["away_id"])
     hv=previous(team_rows["home"],e,e["home_id"],"home"); av=previous(team_rows["away"],e,e["away_id"],"away")
     def rest(rows):
@@ -383,7 +385,9 @@ def detail_page(s,e,all_rows):
     top=f'<a href="../index.html?day={day(e["date"])}" class="back">\u2190 Ma\u00e7lara d\u00f6n</a><section class="hero"><p>{esc(e["code"])} \u00b7 {esc(LEAGUES.get(e["code"],e["league_name"] or ""))} \u00b7 {esc(e["season"])} \u00b7 {esc(time_str(e["date"]))}</p><div class="scoreline"><div>{esc(e["home"])}</div><div class="score">{esc(score(e))}<small>{esc(STATUS.get(e["status"],e["status"]))} {esc(e["minute"] if e["minute"] is not None and e["status"]=="live" else "")}</small></div><div>{esc(e["away"])}</div></div>{dual_pick(s,e,True)}<p class="muted">\u0130Y: {fmt(e.get("hh"))} \u2013 {fmt(e.get("ah"))} {("\u00b7 Uzatma: "+meta_score(e)) if meta_score(e) else ""} {("\u00b7 Penalt\u0131lar: "+fmt(e["meta"]["penalty_shootout"])) if e.get("meta",{}).get("penalty_shootout") else ""}</p></section><nav class="tabs"><a href="#comparison">Kar\u015f\u0131la\u015ft\u0131rma</a><a href="#odds">Oranlar</a><a href="#lineups">Kadrolar</a><a href="#stats">\u0130statistik</a><a href="#prediction">Model</a></nav>'
     comp=comparison(season_rows["home"],season_rows["away"],e)
     comp+="<h3>Ayr\u0131nt\u0131l\u0131 sezon ortalamalar\u0131 \u00b7 veri bulunan ma\u00e7lar</h3>"+season_stat_table(s,season_rows["home"],season_rows["away"],e)
-    comp+=table(["Ev sahibi","Ma\u00e7 \u00f6ncesi durum","Deplasman"],[[esc(rank_calc(all_rows,e,e["home_id"])),"Hesaplanan s\u0131ralama*",esc(rank_calc(all_rows,e,e["away_id"]))],[esc(rest(ha)),"Dinlenme / fikst\u00fcr yo\u011funlu\u011fu",esc(rest(aa))]])
+    if ranks is None:
+        ranks = {tid: rank_calc(all_rows,e,tid) for tid in (e["home_id"],e["away_id"])}
+    comp+=table(["Ev sahibi","Ma\u00e7 \u00f6ncesi durum","Deplasman"],[[esc(ranks[e["home_id"]]),"Hesaplanan s\u0131ralama*",esc(ranks[e["away_id"]])],[esc(rest(ha)),"Dinlenme / fikst\u00fcr yo\u011funlu\u011fu",esc(rest(aa))]])
     comp+='<p class="muted">* Puan, averaj ve at\u0131lan gole g\u00f6re oynanm\u0131\u015f ma\u00e7lardan hesaplan\u0131r; ceza puan\u0131 ve \u00f6zel lig e\u015fitlik kurallar\u0131 dahil de\u011fildir. Kupa organizasyonlar\u0131nda bu hesap resm\u00ee grup s\u0131ras\u0131 de\u011fildir.</p>'
     out=top+'<div id="comparison">'+panel("Sezon kar\u015f\u0131la\u015ft\u0131rmas\u0131",comp,"Yaln\u0131zca kar\u015f\u0131la\u015fmadan \u00f6nceki, ayn\u0131 sezon ve organizasyondaki biten ma\u00e7lar.")+'</div>'
     out+=panel("Son be\u015f ma\u00e7",f'<div class="two"><div><h3>{esc(e["home"])} \u00b7 Genel son 5</h3>{draw_form(ha,e["home_id"])}</div><div><h3>{esc(e["away"])} \u00b7 Genel son 5</h3>{draw_form(aa,e["away_id"])}</div><div><h3>{esc(e["home"])} \u00b7 Evinde son 5</h3>{draw_form(hv,e["home_id"])}</div><div><h3>{esc(e["away"])} \u00b7 Deplasmanda son 5</h3>{draw_form(av,e["away_id"])}</div></div><p class="muted">En yeni ma\u00e7 solda. G: galibiyet \u00b7 B: beraberlik \u00b7 M: ma\u011flubiyet. Genel form t\u00fcm eri\u015filen organizasyonlar\u0131 kapsar; eksik tarih\u00e7e varsa daha az ma\u00e7 g\u00f6r\u00fcn\u00fcr.</p>')
@@ -469,7 +473,83 @@ def coverage(s,config,events):
         rr.append([esc(c),esc(LEAGUES.get(c,country+" \u00b7 "+title)),esc(s["leagues"].get(c,"E\u015fle\u015fmedi")),str(len(ms)),str(len(fin)),str(p),str(o),str(stats),str(sum(e["id"] in s.get("official_calls",{}) for e in ms)),str(sum(e["id"] in s.get("own_picks",{}) for e in ms))])
     notes=s.get("mapping_errors",[])+s.get("errors",[])
     return '<h1>Veri kapsam\u0131</h1><p class="muted">Ger\u00e7ek al\u0131nan kay\u0131tlar, sa\u011flay\u0131c\u0131da teorik olarak bulunan verilerden farkl\u0131 olabilir. \u0130lk g\u00fcnlerde ayr\u0131nt\u0131 ve oran kapsam\u0131 kademeli artar.</p>'+panel("2026/27 veri envanteri",table(["Kod","Organizasyon","Kaynak ID","Ma\u00e7","Biten","Kaynak tahmini","Oran","\u0130statistikli biten","Ana Model","Dixon\u2013Coles"],rr))+panel("G\u00fcncelleme durumu",f'<p>Son \u00e7al\u0131\u015fma: {esc(time_str(s.get("synced")))}</p><p>Bug\u00fcnk\u00fc yerel API kullan\u0131m sayac\u0131: {esc(s.get("quota",{}).get("used"))}</p><details><summary>Teknik kay\u0131tlar</summary><p>{esc(s.get("public_calls_status","Kaynak tahmin sayfas\u0131 hen\u00fcz kontrol edilmedi."))}</p>'+("".join(f'<p class="muted">{esc(n)}</p>' for n in notes[-30:]) if notes else '<p>Son \u00e7al\u0131\u015fmada kaydedilmi\u015f hata yok.</p>')+'</details>')
-def build(s,config,dest,demo=False):
+def prior_ranks(events):
+    """Apply scores only after all matches at the same kickoff have been ranked."""
+    from itertools import groupby
+    leagues = defaultdict(list)
+    for pos, e in enumerate(events):
+        leagues[e["code"], e["season"]].append((date(e["date"]), pos, e))
+    ranks = {}
+    for schedule in leagues.values():
+        records = defaultdict(lambda: [0, 0, 0, 0])
+        first = {}
+        for _, group in groupby(sorted(schedule), key=lambda item: item[0]):
+            batch = list(group)
+            # Stable ties follow input order, including out-of-order imports.
+            order = sorted(records, key=lambda k: (*records[k][:3], -first[k]), reverse=True)
+            table = {k: f"{n}. · {records[k][0]} puan ({records[k][3]} maç)"
+                     for n, k in enumerate(order, 1)}
+            for _, pos, e in batch:
+                teams = (e["home_id"], e["away_id"])
+                ranks[e["id"]] = {k: table.get(k, "—") for k in teams}
+                if finished(e):
+                    for side, tid in enumerate(teams):
+                        first[tid] = min(first.get(tid, 2*pos+side), 2*pos+side)
+                        result, gf, ga = side_result(e, tid)
+                        row = records[tid]
+                        row[0] += {"G": 3, "B": 1}.get(result, 0)
+                        row[1] += gf-ga
+                        row[2] += gf
+                        row[3] += 1
+    return ranks
+
+
+def digest(value):
+    # Preserve dictionary order because the UI prints some mappings in order.
+    return sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+class FinishedPages:
+    """Disposable public HTML fragments. Never store provider responses or state."""
+    def __init__(self, folder, state, teams):
+        self.folder = Path(folder)
+        self.hits = 0
+        self.version = digest([(p.name, sha256(p.read_bytes()).hexdigest())
+                               for p in sorted(Path(__file__).parent.glob("*.py"))])
+        self.team = {tid: digest([state["teams"].get(tid),
+                     [(e, state["details"].get(e["id"])) for e in rows]])
+                     for tid, rows in teams.items()}
+        self.tables = {k: digest(v) for k, v in state["standings"].items()}
+
+    def get(self, s, e, ranks, generate):
+        eid = e["id"]
+        meta = e.get("meta", {})
+        ref = meta.get("referee")
+        rid = meta.get("referee_id") or (ref.get("id") if isinstance(ref, dict) else None)
+        key = digest([self.version, e, ranks, self.team[e["home_id"]], self.team[e["away_id"]],
+                      self.tables.get(e["code"]+":"+e["season"]), s.get("referees", {}).get(str(rid)),
+                      [s.get(k, {}).get(eid) for k in ("odds", "picks", "official_calls",
+                                                       "own_picks", "forecast_archive")]]).encode()
+        path = self.folder / digest(eid)
+        try:
+            data = path.read_bytes()
+            if data[:64] == key and data[64:96] == sha256(data[96:]).digest():
+                body = data[96:].decode()
+                self.hits += 1
+                return body
+        except (OSError, UnicodeError):
+            pass
+        body = generate()
+        payload = body.encode()
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(key + sha256(payload).digest() + payload)
+        except OSError:
+            pass
+        return body
+
+
+def build(s,config,dest,demo=False,cache_dir=None):
     dest=Path(dest);dest.mkdir(exist_ok=True,parents=True)
     for sub in ("dates","matches"):
         p=dest/sub
@@ -480,14 +560,27 @@ def build(s,config,dest,demo=False):
     active_codes={row[0] for row in config["leagues"]}
     events=[e for e in s["matches"].values() if e.get("code") in active_codes and e.get("season") and day(e.get("date"))]
     today=now().astimezone(TZ).date().isoformat()
-    days=sorted({day(e["date"]) for e in events}|{today})
+    by_day, by_team = defaultdict(list), defaultdict(list)
+    for e in events:
+        by_day[day(e["date"])].append(e)
+        for tid in {e["home_id"], e["away_id"]}:
+            by_team[tid].append(e)
+    ranks = prior_ranks(events)
+    cache = FinishedPages(cache_dir,s,by_team) if cache_dir else None
+    days=sorted(set(by_day)|{today})
     demo_today=s.get("demo_day",today) if demo else today
     if demo_today not in days: days.append(demo_today);days.sort()
     kw={"updated":s.get("synced"),"demo":demo}
-    (dest/"index.html").write_text(page("Ma\u00e7lar",listing(s,config,events,days,demo_today,"./"),**kw),encoding="utf-8")
+    (dest/"index.html").write_text(page("Ma\u00e7lar",listing(s,config,by_day[demo_today],days,demo_today,"./"),**kw),encoding="utf-8")
     for d in days:
-        (dest/"dates"/(d+".html")).write_text(page("Ma\u00e7lar \u00b7 "+d,listing(s,config,events,days,d,"../"),root="../",**kw),encoding="utf-8")
+        (dest/"dates"/(d+".html")).write_text(page("Ma\u00e7lar \u00b7 "+d,listing(s,config,by_day[d],days,d,"../"),root="../",**kw),encoding="utf-8")
     for e in events:
-        (dest/"matches"/(e["id"]+".html")).write_text(page(e["home"]+" \u2013 "+e["away"],detail_page(s,e,events),root="../",**kw),encoding="utf-8")
+        rank = ranks[e["id"]]
+        def generate():
+            return detail_page(s,e,events,by_team,rank)
+        body = cache.get(s,e,rank,generate) if cache and finished(e) else generate()
+        (dest/"matches"/(e["id"]+".html")).write_text(page(e["home"]+" \u2013 "+e["away"],body,root="../",**kw),encoding="utf-8")
+    if cache:
+        print(f"HTML cache hits {cache.hits}/{sum(finished(e) for e in events)}")
     (dest/"performance.html").write_text(page("Model performans\u0131",performance(s,events),active="performance",**kw),encoding="utf-8")
     (dest/"coverage.html").write_text(page("Veri kapsam\u0131",coverage(s,config,events),active="coverage",**kw),encoding="utf-8")
