@@ -142,3 +142,18 @@ body{overflow-x:hidden}
 .matrix-cell{display:block;background:#edf2f5;border-radius:6px;padding:7px 2px;color:#294650;font-weight:700;font-variant-numeric:tabular-nums}
 .matrix-on{background:#d9f3e3;color:#0c6538}
 @media(max-width:550px){.score-matrix td,.score-matrix th{font-size:10px;padding:4px 2px}.matrix-cell{padding:6px 1px}}
+
+/* Compact probability notes, independent of settled pick colours. */
+.fm-forecast .fm-note td{padding:0 2px 5px;text-align:left}
+.fm-gap{border-left:3px solid currentColor;border-radius:4px;padding:4px 7px;font-size:12px;line-height:1.35;white-space:normal}
+.fm-neutral{background:#f2f5f6;color:#455963}
+.fm-mild{background:#fff8cc;color:#695000}
+.fm-medium{background:#fff0db;color:#913e09}
+.fm-large{background:#ffeded;color:#a21f28}
+.fm-history{background:#f0f3fc;color:#304978;margin-top:3px}
+.fm-forecast .fm-history summary{font-size:inherit;color:inherit;padding:0;cursor:pointer;font-weight:600}
+@media(max-width:600px){
+ .fm-forecast{table-layout:fixed}
+ .fm-forecast th,.fm-forecast td{font-size:11px;padding:6px 2px;overflow-wrap:anywhere;white-space:normal}
+ .fm-forecast .pick{max-width:100%;white-space:normal;display:inline-block;padding:3px;font-size:11px}
+}

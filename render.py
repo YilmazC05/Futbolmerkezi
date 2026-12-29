@@ -34,9 +34,14 @@ def label(r):
 def muted(msg="Veri hen\u00fcz yok."): return f'<p class="muted">{esc(msg)}</p>'
 def panel(title,body,sub=""):
     return f'<section class="panel"><div class="section-head"><h2>{esc(title)}</h2>{f"<p>{esc(sub)}</p>" if sub else ""}</div>{body}</section>'
-def table(headers,rows,kind=""):
+def table(headers,rows,kind="",notes=None):
     if not rows:return muted()
-    return '<div class="scroll"><table class="'+esc(kind)+'"><thead><tr>'+''.join(f'<th>{esc(h)}</th>' for h in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{x}</td>' for x in r)+'</tr>' for r in rows)+'</tbody></table></div>'
+    body=[]
+    for i,row in enumerate(rows):
+        body.append('<tr>'+''.join(f'<td>{x}</td>' for x in row)+'</tr>')
+        if notes and notes[i]:
+            body.append(f'<tr class="fm-note"><td colspan="{len(headers)}">{notes[i]}</td></tr>')
+    return '<div class="scroll"><table class="'+esc(kind)+'"><thead><tr>'+''.join(f'<th>{esc(h)}</th>' for h in headers)+'</tr></thead><tbody>'+''.join(body)+'</tbody></table></div>'
 def resultbadge(e,p):
     v=verdict(e,p)
     if not p: return '<span class="pick unknown">Tahmin yok</span>'
@@ -85,22 +90,59 @@ def matrix_html(p):
         rows.append([str(i)]+row)
     other=100*(1-sum(m.get((i,j),0) for i in range(5) for j in range(5)))
     return '<h3>Skor olas\u0131l\u0131k matrisi (%)</h3><p class="muted">Sat\u0131r: ev sahibi gol\u00fc \u00b7 s\u00fctun: deplasman gol\u00fc. Ye\u015fil h\u00fccreler Dixon\u2013Coles modelinin temel se\u00e7imini sa\u011flayan skorlar; ba\u015far\u0131 garantisi de\u011fildir.</p>'+table(["Ev \u2193 / Dep. \u2192","0","1","2","3","4"],rows,kind="score-matrix")+f'<p class="muted">G\u00f6sterilmeyen 5 ve \u00fczeri gol i\u00e7eren skorlar: %{max(0,other):.2f}. Matris, ma\u00e7 \u00f6ncesinde kaydedilen gol beklentilerinden g\u00f6rselle\u015ftirilir; k\u00fc\u00e7\u00fck yuvarlama farklar\u0131 olabilir.</p>'
+# Presentation only. Never correct a forecast using the result of a backtest.
+# reliability.py, STAT pick, 2025/26 + 2026/27, core leader only.
+_CORE_HISTORY = {
+    "FT|ou|2.5|U": ("3.801", "61,39", "52,09", "9,30"),
+    "FT|ou|2.5|O": ("1.304", "69,11", "61,73", "7,38"),
+}
+
+def forecast_note(item, version=None):
+    model, market = number(item.get("prob")), number(item.get("market_prob"))
+    notes = []
+    if all(v is not None and 0 <= v <= 100 for v in (model, market)):
+        # Compare the percentages as printed in the two columns.
+        delta = round(round(model, 2) - round(market, 2), 2)
+        gap = abs(delta)
+        if gap < 3:
+            tone, title = "neutral", "Uyumlu"
+        elif gap < 6:
+            tone, title = "mild", "Hafif ayrışma"
+        elif gap <= 10:
+            tone, title = "medium", "Belirgin ayrışma"
+        else:
+            tone, title = "large", "Yüksek ayrışma"
+        direction = "yüksek" if delta > 0 else "düşük"
+        points = f"{gap:.2f}".replace(".", ",")
+        detail = f"Model piyasadan {points} puan {direction}" if gap else "Model ve piyasa eşit"
+        notes.append(f'<div class="fm-gap fm-{tone}"><b>{title}</b> · {detail}</div>')
+    history = _CORE_HISTORY.get(item.get("key")) if version == "FM-DC-PROTOTYPE-2.0" else None
+    if history:
+        n, predicted, actual, diff = history
+        notes.append(f'<details class="fm-gap fm-history"><summary>Geçmiş testte model {diff} puan fazla güvenmiş</summary>'
+                     f'2025/26 ve 2026/27 testinde bu seçeneğin ilk tercih olduğu {n} maçta '
+                     f'ortalama tahmin %{predicted}, gerçekleşme %{actual}. Bu fark bu maçın olasılığından düşülmez.</details>')
+    return "".join(notes)
+
 def independent_html(s,e):
     p=s.get("own_picks",{}).get(e["id"])
     if not p:return muted("Dixon\u2013Coles: yeterli \u00f6rneklem yok, \u00e7ok erken bir fikst\u00fcr veya ma\u00e7 \u00f6ncesi kay\u0131t al\u0131nmam\u0131\u015f. Ma\u00e7 bittikten sonra yeni tahmin \u00fcretilmez.")
     a=p["home_strength"];b=p["away_strength"]
     group_rows=[]
+    notes=[]
     for group in ("core","totals","halves","combined","score"):
         x=p.get("selections",{}).get(group)
-        if x:group_rows.append([esc(GROUPS.get(group,group).replace("marketleri","se\u00e7enekleri").replace("marketler","se\u00e7enekler")),selection_badge(e,x),"%"+fmt(x["prob"]),fmt(x.get("price")),("%"+fmt(x["market_prob"])) if x.get("market_prob") is not None else "\u2014"])
-    ranks=table(["Kategori","Se\u00e7im","Dixon\u2013Coles (%)","Ma\u00e7 \u00f6ncesi oran","Oranlardan hesaplanan ihtimal (%)"],group_rows)
+        if not x:continue
+        notes.append(forecast_note(x, p.get("version") if group=="core" else None))
+        group_rows.append([esc(GROUPS.get(group,group).replace("marketleri","se\u00e7enekleri").replace("marketler","se\u00e7enekler")),selection_badge(e,x),"%"+fmt(x["prob"]),fmt(x.get("price")),("%"+fmt(x["market_prob"])) if x.get("market_prob") is not None else "\u2014"])
+    ranks=table(["Kategori","Se\u00e7im","Dixon\u2013Coles (%)","Ma\u00e7 \u00f6ncesi oran","Oranlardan hesaplanan ihtimal (%)"],group_rows,"fm-forecast",notes)
     diagnostics=table([e["home"],"Ma\u00e7 \u00f6ncesi g\u00fc\u00e7 hesab\u0131",e["away"]],[[fmt(p["home_goals"]),"Gol beklentisi",fmt(p["away_goals"])],[fmt(a["attack"]),"H\u00fccum katsay\u0131s\u0131",fmt(b["attack"])],[fmt(a["defence"]),"Yenilen gol katsay\u0131s\u0131 (az daha iyi)",fmt(b["defence"])],[fmt(a["power"]),"G\u00f6reli g\u00fc\u00e7 endeksi",fmt(b["power"])],[fmt(a["n"]),"\u00d6rnek ma\u00e7",fmt(b["n"])],[fmt(a["venue_n"]),"\u0130lgili i\u00e7/d\u0131\u015f saha ma\u00e7lar\u0131",fmt(b["venue_n"])],[fmt(a["xg_n"]),"\u00d6l\u00e7\u00fclm\u00fc\u015f xG bulunan ma\u00e7",fmt(b["xg_n"])]])
     allgroups=[]
     for group in ("core","totals","halves","combined","score"):
         items=[x for x in p.get("markets",[]) if x.get("group")==group]
         if not items:continue
-        allgroups.append(f'<details class="odds-group"><summary>{esc(GROUPS[group].replace("marketleri","se\u00e7enekleri").replace("marketler","se\u00e7enekler"))} \u00b7 {len(items)} olas\u0131l\u0131k</summary>'+table(["Se\u00e7enek","Dixon\u2013Coles (%)","Ma\u00e7 \u00f6ncesi oran","Oranlardan hesaplanan ihtimal (%)"],[[esc(x["label"]),fmt(x["prob"]),fmt(x.get("price")),fmt(x.get("market_prob"))] for x in items])+'</details>')
-    return f'<p class="muted">Ma\u00e7 \u00f6ncesi son kay\u0131t: {esc(time_str(p["observed"]))} \u00b7 {esc(p["version"])} \u00b7 Lig \u00f6rneklemi {esc(p["league_n"])} ma\u00e7 \u00b7 Yar\u0131 skoru \u00f6rneklemi {esc(p["half_n"])} ma\u00e7.</p>'+'<p class="model-explain"><b>Dixon\u2013Coles (Futbol Merkezi):</b> Ge\u00e7mi\u015f form ve gol da\u011f\u0131l\u0131m\u0131ndan hesaplanan ihtimal. <b>Oranlardan hesaplanan ihtimal:</b> Ayn\u0131 se\u00e7enek i\u00e7in bahis oranlar\u0131ndan \u015firket marj\u0131 ar\u0131nd\u0131r\u0131larak \u00e7\u0131kar\u0131lan ihtimal. \u0130kisi de kesinlik de\u011fildir.</p>'+ranks+matrix_html(p)+diagnostics+'<h3>Se\u00e7imin a\u00e7\u0131klamas\u0131</h3><p>Ge\u00e7mi\u015f sonu\u00e7lardan zaman a\u011f\u0131rl\u0131kl\u0131 h\u00fccum ve savunma g\u00fc\u00e7leri elde edildi. \u0130\u00e7 saha/deplasman ve son be\u015f formu hesaba kat\u0131ld\u0131. \u00d6l\u00e7\u00fclen xG bulunan ma\u00e7larda skor ve xG birlikte kullan\u0131ld\u0131. Lig ortalamas\u0131na do\u011fru d\u00fczeltme ve Poisson skor da\u011f\u0131l\u0131m\u0131na sabit Dixon\u2013Coles d\u00fc\u015f\u00fck skor d\u00fczeltmesi uyguland\u0131. Yar\u0131 ve birle\u015fik se\u00e7enekler ayn\u0131 skor da\u011f\u0131l\u0131m\u0131ndan t\u00fcretildi. Oranlar yaln\u0131zca kar\u015f\u0131la\u015ft\u0131rma i\u00e7in kullan\u0131l\u0131r; Dixon\u2013Coles olas\u0131l\u0131k hesab\u0131na girmez.</p><p class="muted">Model hen\u00fcz ge\u00e7mi\u015fe d\u00f6n\u00fck ba\u011f\u0131ms\u0131z test ile ayarlanmad\u0131. Dixon\u2013Coles modelinin temel se\u00e7imi temel se\u00e7eneklerin en y\u00fcksek olas\u0131l\u0131\u011f\u0131d\u0131r. Di\u011fer kategoriler ayr\u0131 g\u00f6sterilir.</p>'+''.join(allgroups)
+        allgroups.append(f'<details class="odds-group"><summary>{esc(GROUPS[group].replace("marketleri","se\u00e7enekleri").replace("marketler","se\u00e7enekler"))} \u00b7 {len(items)} olas\u0131l\u0131k</summary>'+table(["Se\u00e7enek","Dixon\u2013Coles (%)","Ma\u00e7 \u00f6ncesi oran","Oranlardan hesaplanan ihtimal (%)"],[[esc(x["label"]),fmt(x["prob"]),fmt(x.get("price")),fmt(x.get("market_prob"))] for x in items], 'fm-forecast', [forecast_note(x) for x in items])+'</details>')
+    return f'<p class="muted">Ma\u00e7 \u00f6ncesi son kay\u0131t: {esc(time_str(p["observed"]))} \u00b7 {esc(p["version"])} \u00b7 Lig \u00f6rneklemi {esc(p["league_n"])} ma\u00e7 \u00b7 Yar\u0131 skoru \u00f6rneklemi {esc(p["half_n"])} ma\u00e7.</p>'+'<p class="model-explain"><b>Dixon\u2013Coles (Futbol Merkezi):</b> Ge\u00e7mi\u015f form ve gol da\u011f\u0131l\u0131m\u0131ndan hesaplanan ihtimal. <b>Oranlardan hesaplanan ihtimal:</b> Ayn\u0131 se\u00e7enek i\u00e7in bahis oranlar\u0131ndan \u015firket marj\u0131 ar\u0131nd\u0131r\u0131larak \u00e7\u0131kar\u0131lan ihtimal. \u0130kisi de kesinlik de\u011fildir. Renkler yalnızca olasılık farkını gösterir. Büyük fark, modelin daha doğru olduğu anlamına gelmez.</p>'+ranks+matrix_html(p)+diagnostics+'<h3>Se\u00e7imin a\u00e7\u0131klamas\u0131</h3><p>Ge\u00e7mi\u015f sonu\u00e7lardan zaman a\u011f\u0131rl\u0131kl\u0131 h\u00fccum ve savunma g\u00fc\u00e7leri elde edildi. \u0130\u00e7 saha/deplasman ve son be\u015f formu hesaba kat\u0131ld\u0131. \u00d6l\u00e7\u00fclen xG bulunan ma\u00e7larda skor ve xG birlikte kullan\u0131ld\u0131. Lig ortalamas\u0131na do\u011fru d\u00fczeltme ve Poisson skor da\u011f\u0131l\u0131m\u0131na sabit Dixon\u2013Coles d\u00fc\u015f\u00fck skor d\u00fczeltmesi uyguland\u0131. Yar\u0131 ve birle\u015fik se\u00e7enekler ayn\u0131 skor da\u011f\u0131l\u0131m\u0131ndan t\u00fcretildi. Oranlar yaln\u0131zca kar\u015f\u0131la\u015ft\u0131rma i\u00e7in kullan\u0131l\u0131r; Dixon\u2013Coles olas\u0131l\u0131k hesab\u0131na girmez.</p><p class="muted">Model hen\u00fcz ge\u00e7mi\u015fe d\u00f6n\u00fck ba\u011f\u0131ms\u0131z test ile ayarlanmad\u0131. Dixon\u2013Coles modelinin temel se\u00e7imi temel se\u00e7eneklerin en y\u00fcksek olas\u0131l\u0131\u011f\u0131d\u0131r. Di\u011fer kategoriler ayr\u0131 g\u00f6sterilir.</p>'+''.join(allgroups)
 def smallbadge(r):
     return f'<span class="form {r}">{r}</span>'
 def meta_score(e): return fmt(e.get("meta",{}).get("extra_time_score")) if e.get("meta",{}).get("extra_time_score") else ""
@@ -146,9 +188,15 @@ def odds_html(e,p,odds,official=None,own=None):
             hist=r.get("history",[])
             hist_html=" \u2192 ".join(f'<span title="{esc(time_str(x[0]))}">{float(x[1]):.2f}</span>' for x in hist[-8:])
             if not hist_html: hist_html="\u2014"
-            body.append([f'<span class="{row_class}">{esc(outcome_label(r.get("outcome")))+ (f'<small class="source-code">{esc(r.get("outcome"))}</small>' if outcome_label(r.get("outcome"))=="Di\u011fer se\u00e7enek" else "")}</span>',fmt(opening),fmt(prev),f'<b class="{row_class}">{fmt(price)}</b>',delta,fmt(r.get("closing_decimal_odds")),fmt(r.get("bookmaker_count")),hist_html])
+            closing = number(r.get("closing_decimal_odds"))
+            close_cell = "—"
+            if closing and closing >= 1 and not r.get("is_live"):
+                close_cell = f"<b>{closing:.2f}</b>"
+                if date(r.get("closing_at")):
+                    close_cell += f'<small style="display:block">{esc(time_str(r["closing_at"]))}</small>'
+            body.append([f'<span class="{row_class}">{esc(outcome_label(r.get("outcome")))+ (f'<small class="source-code">{esc(r.get("outcome"))}</small>' if outcome_label(r.get("outcome"))=="Di\u011fer se\u00e7enek" else "")}</span>',fmt(opening),fmt(prev),f'<b class="{row_class}">{fmt(price)}</b>',delta,close_cell,fmt(r.get("bookmaker_count")),hist_html])
         sections.append(f'<details class="odds-group" {"open" if m=="Ma\u00e7 sonucu" else ""}><summary>{esc(m)} \u00b7 {esc(period)} {esc(line)}</summary>'+(f'<p class="muted">Sa\u011flay\u0131c\u0131n\u0131n oran t\u00fcr\u00fc kodu: {esc(source_code)}</p>' if m=="Di\u011fer oran t\u00fcr\u00fc" else "")+f'{table(["Se\u00e7enek","A\u00e7\u0131l\u0131\u015f","\u00d6nceki","Son oran","\u0394","Kapan\u0131\u015f","\u015eirket","G\u00f6zlenen de\u011fi\u015fimler"],body)}</details>')
-    return '<p class="muted">\u015eirketlerin ortak oran\u0131 (\u00fccretsiz veri kayna\u011f\u0131). Son oran, ba\u015flam\u0131\u015f ma\u00e7ta ma\u00e7 i\u00e7i de\u011ferle kar\u0131\u015fabilir; kapan\u0131\u015f s\u00fctunu ma\u00e7 \u00f6ncesi son de\u011ferdir. G\u00f6zlenen de\u011fi\u015fimler yaln\u0131zca kendi sistemimizin kay\u0131tlar\u0131na dayan\u0131r.</p>'+''.join(sections)
+    return '<p class="muted">Son oran maç içinde değişebilir. <b>Kapanış</b> şirketlerin maç öncesi son oranlarının ortalamasıdır. Kaynak henüz bildirmediyse veya veri yoksa — gösterilir. Gözlenen değişimler yalnızca sistemin kaydettiği fiyatları içerir.</p>'+''.join(sections)
 def draw_form(rows,team):
     rows=rows[:5]
     return '<div class="formstrip">'+''.join(smallbadge(side_result(x,team)[0]) for x in rows)+'</div>'+match_rows(rows,team=team)
