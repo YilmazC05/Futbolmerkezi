@@ -47,13 +47,24 @@ class API:
                 raise APIError(f"Bağlantı hatası: {urllib.parse.urlparse(url).path}")
     def pages(self, path, **params):
         params.setdefault("limit", 200)
+        odds = path == "odds/"
+        filtered = params.get("is_live") == "false"
+
+        def page_rows(items):
+            for row in items:
+                # Overwrite any provider field with our actual request context.
+                yield dict(row, _filtered_nonlive=filtered) if odds else row
+
         result = self.get(path, **params)
         while result is not None:
             if isinstance(result, list):
-                yield from result; return
+                yield from page_rows(result); return
             if "results" not in result:
                 raise APIError(f"Beklenmeyen liste şeması: {path}")
-            yield from result["results"]
+            yield from page_rows(result["results"])
             nxt = result.get("next")
             if not nxt: return
+            if odds:
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(nxt).query, keep_blank_values=True)
+                filtered = query.get("is_live") == ["false"] and query.get("event_id") == [str(params.get("event_id"))]
             result = self.get(nxt)
