@@ -1,0 +1,248 @@
+name: Futbol Merkezi V2 · veri ve yayın
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: "İlk kurulum: daha yüksek tek çalıştırma kotası"
+        type: boolean
+        default: false
+      history:
+        description: "2024/25 ve 2025/26 fikstür/sonuç arşivini toplamayı dene"
+        type: boolean
+        default: false
+      recovery_id:
+        description: "Yalnızca kurtarma uyarısında gösterilen yedek numarası. Normalde boş bırakın."
+        type: string
+        required: false
+  schedule:
+    - cron: '7,37 * * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: read
+concurrency:
+  group: football-centre-data-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Şifreli durum kaydını geri yükle
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache-data/state.enc
+          key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: football-state-v2-
+      - name: Arşivi doğrula ve gerekirse yedeği bul
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PASS: ${{ secrets.STATE_KEY || secrets.BSD_API_TOKEN }}
+          RECOVERY_ID: ${{ inputs.recovery_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/archive_guard.py" <<'PYGUARD'
+          # Futbol Merkezi V2 - archive protection
+          import datetime as dt
+          import gzip, hashlib, hmac, io, json, os, subprocess, sys, zipfile
+          from pathlib import Path
+
+          state = Path(".state/state.json")
+          cache = Path(".cache-data/state.enc")
+          baseline = Path(".state/before.json")
+          magic = b"FM3:"
+          minimum = {"matches":23742, "own_picks":265, "picks":3667, "official_calls":1}
+          def check(raw):
+              obj = json.loads(raw)
+              for k in (*minimum, "odds", "details", "teams", "leagues", "seasons", "stamps", "standings"):
+                  if not isinstance(obj.get(k),dict) or len(obj[k]) < minimum.get(k,0):
+                      raise ValueError(k)
+              if not obj["leagues"] or not obj["seasons"]:
+                  raise ValueError("empty")
+              for eid,e in obj["matches"].items():
+                  if str(e["id"]) != eid:
+                      raise ValueError("match")
+              when = dt.datetime.fromisoformat(obj["synced"])
+              if not when.tzinfo: raise ValueError("timestamp")
+              return obj
+
+          def crypt(data, decrypt=False):
+              args=["openssl","enc","-aes-256-cbc","-pbkdf2","-iter","200000","-pass","env:CACHE_PASS"]
+              args += ["-d"] if decrypt else ["-salt"]
+              return subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
+
+          def tag(body):
+              key=hashlib.pbkdf2_hmac("sha256",os.environ["CACHE_PASS"].encode(),b"FM-state-auth-"+body[:16],200000)
+              return hmac.digest(key,body,"sha256")
+
+          def decode(data):
+              if data.startswith(magic):
+                  body=data[36:]
+                  if not hmac.compare_digest(data[4:36],tag(body)): raise ValueError("tag")
+                  raw=gzip.decompress(crypt(body,True))
+              elif data.startswith(b"Salted__"):
+                  raw=crypt(data,True)
+              else: raise ValueError("format")
+              return raw,check(raw)
+
+          def gh(path):
+              return subprocess.run(["gh","api","repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path],
+                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120,check=True).stdout
+
+          def candidates():
+              hits=json.loads(gh("actions/artifacts?name=encrypted-state-backup&per_page=100"))["artifacts"]
+              for a in sorted(hits,key=lambda x:x["created_at"],reverse=True):
+                  w=a.get("workflow_run") or {}
+                  if (a["expired"] or a["name"]!="encrypted-state-backup" or w.get("head_branch")!="main"
+                      or str(w.get("repository_id"))!=os.environ["GITHUB_REPOSITORY_ID"]
+                      or w.get("head_repository_id")!=w.get("repository_id")): continue
+                  yield a
+
+          def download(a):
+              w=json.loads(gh("actions/runs/"+str(int(a["workflow_run"]["id"]))))
+              if w["path"]!=".github/workflows/update.yml" or w["event"] not in ("schedule","workflow_dispatch"):
+                  raise ValueError("source")
+              data=gh("actions/artifacts/"+str(int(a["id"]))+"/zip")
+              if a.get("digest") and a["digest"]!="sha256:"+hashlib.sha256(data).hexdigest():
+                  raise ValueError("digest")
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  return decode(z.read("state.enc"))
+
+          def restore():
+              state.parent.mkdir(exist_ok=True)
+              try:
+                  raw,obj=decode(cache.read_bytes())
+                  print("Önbellek doğrulandı.")
+              except Exception:
+                  print("::warning::Önbellek yok veya geçersiz. Yedekler kontrol ediliyor.")
+                  for a in candidates():
+                      try: raw,obj=download(a)
+                      except Exception:
+                          print("::warning::Yedek doğrulanamadı:",a["id"])
+                          continue
+                      print("Sağlam yedek",a["id"],"UTC",a["created_at"],"maç",len(obj["matches"]))
+                      if str(a["id"])!=os.getenv("RECOVERY_ID","").strip():
+                          sys.exit("::error::Yayın durdu. Daha yeni kayıtlar eksik olabilir. Geri dönüş için Run workflow ekranına bu yedek numarasını girin: "+str(a["id"]))
+                      print("::warning::Onaylanan yedek geri yükleniyor.")
+                      break
+                  else: sys.exit("::error::Sağlam yedek bulunamadı. Mevcut yayına dokunulmadı.")
+              baseline.write_bytes(raw)
+              state.write_bytes(raw)
+              print("Başlangıç kayıtları", {k:len(obj[k]) for k in minimum})
+
+          def save():
+              sys.path.insert(0, os.getcwd())
+              from forecast_archive import protect, instant
+              before=check(baseline.read_bytes())
+              raw=state.read_bytes()
+              after=check(raw)
+              protect(before,after)
+              print("Tahmin arşivi",len(after.get("forecast_archive",{})))
+              for k in (*minimum,"odds","details"):
+                  if before[k].keys()-after[k].keys():
+                      sys.exit("::error::Kayıt eksildi. Yayın durdu: "+k)
+              cutoff=dt.datetime.fromisoformat(before["synced"])
+              for k in ("own_picks","official_calls","picks"):
+                  for eid,p in before[k].items():
+                      e=before["matches"].get(eid)
+                      kick=instant(e.get("date")) if e else None
+                      if p.get("kind")=="observed" and e and (e["status"] in ("finished","live") or (kick and kick<=cutoff)):
+                          if k=="own_picks" and p!=after[k][eid] and e.get("date")!=after["matches"][eid].get("date"):
+                              versions=after["forecast_archive"][eid]["previous"]
+                              if any(p==v.get("latest") or p==v.get("legacy") for v in versions):continue
+                          if p!=after[k][eid]:
+                              sys.exit("::error::Kilitli tahmin değişti: "+k+" "+eid)
+              body=crypt(gzip.compress(raw,compresslevel=5))
+              packet=magic+tag(body)+body
+              if decode(packet)[0]!=raw: raise ValueError("round trip")
+              cache.parent.mkdir(exist_ok=True)
+              tmp=cache.with_suffix(".tmp")
+              tmp.write_bytes(packet)
+              tmp.replace(cache)
+              print("Doğrulanan şifreli arşiv (bayt)",len(packet))
+              today=dt.datetime.now(dt.timezone.utc).date().isoformat()
+              need=os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
+              if not need:
+                  try: need=not any(a["created_at"][:10]==today for a in candidates())
+                  except Exception: need=True
+              with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+                  print("backup="+str(need).lower(),file=out)
+          if __name__=="__main__":
+              if not os.getenv("CACHE_PASS"):sys.exit("::error::Şifre anahtarı yok.")
+              {"restore":restore,"save":save}[sys.argv[1]]()
+          PYGUARD
+          python "$RUNNER_TEMP/archive_guard.py" restore
+      - name: Testler
+        run: python -m unittest discover -s test -v
+      - name: Public page cache week
+        id: page_week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Public finished match HTML only
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .cache-data/public-pages
+          key: fm-html-v1-${{ hashFiles('*.py') }}-${{ steps.page_week.outputs.week }}
+          restore-keys: |
+            fm-html-v1-${{ hashFiles('*.py') }}-
+      - name: Verileri güncelle ve HTML üret
+        env:
+          FM_RENDER_CACHE: .cache-data/public-pages
+          BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          HISTORY: ${{ inputs.history }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          [[ "$BOOTSTRAP" == "true" ]] && args+=(--bootstrap)
+          [[ "$HISTORY" == "true" ]] && args+=(--history)
+          test -s .state/state.json
+          python -u sync.py "${args[@]}"
+      - name: Kayıtları karşılaştır ve şifreli kopyayı doğrula
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PASS: ${{ secrets.STATE_KEY || secrets.BSD_API_TOKEN }}
+        run: python "$RUNNER_TEMP/archive_guard.py" save
+      - name: Şifreli durumu sakla
+        uses: actions/cache/save@v4
+        with:
+          path: .cache-data/state.enc
+          key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Günlük ve elle başlatılan şifreli yedek
+        if: steps.guard.outputs.backup == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-state-backup
+          path: .cache-data/state.enc
+          retention-days: 30
+          if-no-files-found: error
+      - name: Yayın boyutunu ölç
+        run: |
+          test -s site/index.html
+          du -sb site
+      - name: GitHub Pages yapılandırması
+        uses: actions/configure-pages@v5
+      - name: Site dosyalarını hazırla
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Yayınla
+        id: deployment
+        uses: actions/deploy-pages@v4
