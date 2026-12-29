@@ -1,4 +1,4 @@
-: Futbol Merkezi V2 · veri ve yayın
+name: Futbol Merkezi V2 · veri ve yayın
 on:
   workflow_dispatch:
     inputs:
