@@ -105,6 +105,50 @@ def fetch_odds(s, api, e, ttl, retry=False):
             p.update(observed_price=quote["price"],price_observed_at=quote["at"])
 
 
+def odds_diagnostics(state, at):
+    """Aggregate only. Count cached rows, not API calls or unique providers."""
+    from collections import Counter
+    from odds_snapshot import eligible
+    from markets import normalized_quote
+    stats = Counter()
+    for eid, e in state["matches"].items():
+        kick = instant(e.get("date"))
+        if not kick or e.get("status") != "upcoming" or not at < kick <= at+timedelta(hours=48):
+            continue
+        stats["fixtures"] += 1
+        rows = state["odds"].get(eid, {})
+        for r in rows.values():
+            if norm(r.get("market")) != "1x2" or r.get("scope") != "pre-match":
+                continue
+            stats["rows"] += 1
+            raw = r.get("period")
+            if raw is None or (isinstance(raw,str) and not raw.strip()):
+                stats["period_blank"] += 1
+            live = r.get("is_live")
+            if live is not False:
+                stats["live_null" if live is None else "live_true" if live is True else "live_non_boolean"] += 1
+            elif not eligible(r):
+                stats["period_rejected"] += 1
+                tag = norm(raw)
+                if tag in ("0","all","regular","full","ht","sh","1h","2h"):
+                    stats["period_"+tag] += 1
+            elif (r.get("bookmaker_slug") or "consensus") != "consensus":
+                stats["other_book"] += 1
+            elif normalized_quote(r) not in RESULTS:
+                stats["unknown_outcome"] += 1
+            else:
+                stats["eligible_rows"] += 1
+                seen = instant(r.get("last_observed_at"))
+                updated = instant(r.get("updated_at"))
+                if not seen or seen >= kick or seen > at:
+                    stats["bad_observation_time"] += 1
+                elif r.get("updated_at") and (not updated or updated > seen):
+                    stats["bad_provider_time"] += 1
+        selected = snapshot(rows,kick,at)
+        stats["fixtures_with_%d_prices" % sum(k in selected for k in RESULTS)] += 1
+    return dict(stats)
+
+
 def priority_odds(s, api, current):
     t = now()
     hot, missing = [], []
@@ -379,6 +423,7 @@ def main():
                     if sel.get("price") is None:
                         sel.update({k:v for k,v in prior.items() if v is not None})
             own_count=update_independent(state)
+            print("1X2 (48h, cache)", odds_diagnostics(state,now()))
             print(f"Ba\u011f\u0131ms\u0131z model: {own_count} yerel ma\u00e7 \u00f6ncesi kay\u0131t.")
             save(state)
     if not state["matches"]: sys.exit("Hen\u00fcz veri al\u0131namad\u0131; e\u015fle\u015fme/eri\u015fim raporunu Actions logunda kontrol edin.")
