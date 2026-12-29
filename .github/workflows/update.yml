@@ -182,8 +182,20 @@ jobs:
           python "$RUNNER_TEMP/archive_guard.py" restore
       - name: Testler
         run: python -m unittest discover -s test -v
+      - name: Public page cache week
+        id: page_week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Public finished match HTML only
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .cache-data/public-pages
+          key: fm-html-v1-${{ hashFiles('*.py') }}-${{ steps.page_week.outputs.week }}
+          restore-keys: |
+            fm-html-v1-${{ hashFiles('*.py') }}-
       - name: Verileri güncelle ve HTML üret
         env:
+          FM_RENDER_CACHE: .cache-data/public-pages
           BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
           HISTORY: ${{ inputs.history }}
@@ -194,7 +206,7 @@ jobs:
           [[ "$BOOTSTRAP" == "true" ]] && args+=(--bootstrap)
           [[ "$HISTORY" == "true" ]] && args+=(--history)
           test -s .state/state.json
-          python sync.py "${args[@]}"
+          python -u sync.py "${args[@]}"
       - name: Kayıtları karşılaştır ve şifreli kopyayı doğrula
         id: guard
         env:
