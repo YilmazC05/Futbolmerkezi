@@ -9,6 +9,7 @@ from render import build
 from model import update_independent
 from official_calls import update_public
 from markets import attach_quotes
+from ui_tr import normalize_player_stats
 ROOT=Path(__file__).parent
 CFG=json.loads((ROOT/"config.json").read_text())
 STATE=ROOT/".state"/"state.json"
@@ -57,11 +58,13 @@ def choose_season(rows, wanted):
 
 def collect(s,api,history):
     today=now().date()
-    if not s["leagues"] or due(s,"leagues",168):
+    league_signature=json.dumps([CFG["leagues"],CFG.get("league_ids",{})],sort_keys=True,ensure_ascii=True)
+    if not s["leagues"] or s.get("league_signature")!=league_signature or due(s,"leagues",168):
         rows=list(api.pages("leagues/"))
         matched, errs=matches_mapping(CFG,rows)
         # Keep unresolved league rows explicitly visible without a guessed ID.
         s["leagues"]=matched
+        s["league_signature"]=league_signature
         s["mapping_errors"]=errs
         stamp(s,"leagues")
         if errs: print("\n".join(errs))
@@ -140,6 +143,36 @@ def collect(s,api,history):
                 ok,rows=attempt(s,key,lambda:list(api.pages("events/",season_id=sid)),720)
                 if ok:
                     for r in rows: merge_event(s,r,code,sea)
+    # Current pre-match player totals for imminent fixtures. Team-season cache is shared;
+    # copy the observation onto each match and never update it after kickoff.
+    playercache=s.setdefault("player_season_cache",{})
+    requests=0
+    active=sorted((e for e in s["matches"].values() if e.get("code") in s["leagues"] and e.get("season")==current and e["status"]=="upcoming" and date(e["date"]) and now()<date(e["date"])<=now()+timedelta(days=2)),key=lambda e:e["date"])
+    for e in active:
+        kick=date(e["date"]);lid=s["leagues"][e["code"]];sid=s["seasons"].get(e["code"]+":"+current)
+        if not sid:continue
+        for side in ("home","away"):
+            if now()>=kick:break
+            tid=e[side+"_id"];key=f"playerseason:{tid}:{lid}:{sid}"
+            cache=playercache.get(key,{})
+            stamp_time=date(cache.get("asof"))
+            if requests<16 and (not stamp_time or (now()-stamp_time).total_seconds()>12*3600):
+                if api.used>=api.run_budget-8: break
+                requests+=1
+                def get_player_totals():
+                    raw=api.get(f"teams/{tid}/player-stats/",season_id=sid,league_id=lid)
+                    players=normalize_player_stats(raw)
+                    while isinstance(raw,dict) and raw.get("next"):
+                        raw=api.get(raw["next"])
+                        players.update(normalize_player_stats(raw))
+                    return players
+                ok,players=attempt(s,key,get_player_totals,12)
+                if ok:
+                    cache={"asof":now().isoformat(),"players":players or {},"code":e["code"],"season":e["season"]}
+                    playercache[key]=cache
+            observed=date(cache.get("asof"))
+            if observed and observed<kick and cache.get("players"):
+                s["details"].setdefault(e["id"],{}).setdefault("player_season",{})[side]=cache
     # Match enrichment is a rotating queue. Live / near fixtures first, then unfilled archive.
     t=now()
     def priority(e):
@@ -153,7 +186,7 @@ def collect(s,api,history):
         if age<1.5 and group<2: group=3
         return (group,-age,abs(delta))
     for e in sorted(s["matches"].values(),key=priority):
-        if e.get("season")!=current: continue
+        if e.get("season")!=current or e.get("code") not in s["leagues"]: continue
         d=date(e["date"]); eid=e["id"]
         if not d: continue
         delta=(d-t).total_seconds()/3600
@@ -213,7 +246,7 @@ def collect(s,api,history):
                     ok,v=attempt(s,key,lambda:api.get(f"teams/{tid}/squad/"),12)
                     if ok and v:
                         players=v if isinstance(v,list) else v.get("squad",v.get("players",v.get("results",[])))
-                        cache["missing"]=[{k:p.get(k) for k in ("name","player","availability","injury_type","injury_expected_return")} for p in players if p.get("availability") in ("injured","suspended","doubtful")]
+                        cache["missing"]=[{k:p.get(k) for k in ("id","player_id","name","player","position","specific_position","availability","injury_type","injury_expected_return")} for p in players if p.get("availability") in ("injured","suspended","doubtful")]
                         cache["squad_checked"]=now().isoformat()
                 for venue in ("all",side):
                     key=f"form:{eid}:{side}:{venue}"
