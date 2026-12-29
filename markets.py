@@ -124,7 +124,7 @@ def quote_dict(odds):
     q={}
     # Newest prematch-only observations; no mixed or closing price used as a pre-match snapshot.
     for r in odds.values():
-        if r.get("scope")!="pre-match" and r.get("is_live") is not False:continue
+        if r.get("scope")!="pre-match" or r.get("is_live") is True:continue
         k=normalized_quote(r);v=number(r.get("decimal_odds"))
         if not k or v is None or not math.isfinite(v) or v<=1:continue
         ts=r.get("last_observed_at") or r.get("updated_at")
@@ -132,9 +132,9 @@ def quote_dict(odds):
             q[k]={"price":v,"at":ts}
     return q
 
-def attach_quotes(items, odds):
+def attach_quotes(items, odds, *, verified=None):
     """Market probabilities use complete mutually exclusive groups; no fabricated odds."""
-    q=quote_dict(odds)
+    q=quote_dict(odds) if verified is None else verified
     for x in items:
         key=x["key"];p,m,line,out=parse(key)
         price=q.get(key)
