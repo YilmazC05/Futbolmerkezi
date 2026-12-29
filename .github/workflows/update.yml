@@ -140,7 +140,7 @@ jobs:
 
           def save():
               sys.path.insert(0, os.getcwd())
-              from forecast_archive import protect
+              from forecast_archive import protect, instant
               before=check(baseline.read_bytes())
               raw=state.read_bytes()
               after=check(raw)
@@ -153,8 +153,9 @@ jobs:
               for k in ("own_picks","official_calls","picks"):
                   for eid,p in before[k].items():
                       e=before["matches"].get(eid)
-                      if p.get("kind")=="observed" and e and (e["status"] in ("finished","live") or dt.datetime.fromisoformat(e["date"]).timestamp()<=cutoff.timestamp()):
-                          if k=="own_picks" and e["date"]!=after["matches"][eid]["date"]:
+                      kick=instant(e.get("date")) if e else None
+                      if p.get("kind")=="observed" and e and (e["status"] in ("finished","live") or (kick and kick<=cutoff)):
+                          if k=="own_picks" and p!=after[k][eid] and e.get("date")!=after["matches"][eid].get("date"):
                               versions=after["forecast_archive"][eid]["previous"]
                               if any(p==v.get("latest") or p==v.get("legacy") for v in versions):continue
                           if p!=after[k][eid]:
