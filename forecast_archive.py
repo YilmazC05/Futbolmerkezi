@@ -18,6 +18,27 @@ def valid(p, kick):
             and instant(p.get("kickoff")) == kick and (p.get("main") or {}).get("key"))
 
 
+def content(p):
+    """Compare all model outputs and prices, excluding observation clocks."""
+    clocks = {"observed", "training_cutoff", "price_at", "at", "age_seconds"}
+    def strip(x):
+        if isinstance(x, dict):
+            return {k: strip(v) for k,v in x.items() if k not in clocks}
+        if isinstance(x, list):
+            return [strip(v) for v in x]
+        return x
+    return strip(p)
+
+
+def corrected(a, event):
+    # Only a minor time correction on a fixture already in play or finished.
+    # A new upcoming schedule always gets an independent archive.
+    old = instant(a["kickoff"])
+    new = instant(event.get("date"))
+    return (event["status"] in ("live", "finished") and old and new
+            and abs((new-old).total_seconds()) <= 3600)
+
+
 def append(a, p, legacy=False):
     kick = instant(a["kickoff"])
     if a.get("sealed_at") or a.get("locked") or not valid(p, kick):
@@ -25,16 +46,20 @@ def append(a, p, legacy=False):
     t = instant(p["observed"])
     if a.get("latest") and instant(a["latest"]["observed"]) >= t:
         return False
+    local = t.astimezone(TZ)
+    daily = (not legacy and not a.get("first") and local.date() == kick.astimezone(TZ).date()
+             and local.hour >= 6)
+    changed = not a.get("latest") or content(a["latest"]) != content(p)
     a["latest"] = deepcopy(p)
+    if not changed and not daily:
+        return True
     # Keep a compact immutable audit trail, not hundreds of score cells per poll.
     revision = {k: deepcopy(p[k]) for k in (
         "observed", "version", "main", "league_n", "training_cutoff", "xg_n",
         "home_goals", "away_goals", "prices_1x2") if k in p}
     revision["legacy"] = legacy
     a["history"].append(revision)
-    local = t.astimezone(TZ)
-    if (not legacy and not a.get("first") and local.date() == kick.astimezone(TZ).date()
-            and local.hour >= 6):
+    if daily:
         a["first"] = deepcopy(p)
         a["first_window"] = "06" if local.hour == 6 else "late"
     return True
@@ -50,7 +75,7 @@ def reconcile(state, e, at):
     old = state.get("own_picks", {}).get(eid)
     if not a and not old and (e["status"] != "upcoming" or kick <= at):
         return None
-    if not a or instant(a["kickoff"]) != kick:
+    if not a or (instant(a["kickoff"]) != kick and not corrected(a,e)):
         previous = []
         if a:
             previous = a.get("previous", []) + [{k:v for k,v in a.items() if k != "previous"}]
@@ -71,9 +96,13 @@ def reconcile(state, e, at):
 def current(state, e):
     a = state.get("forecast_archive", {}).get(e["id"])
     if a:
-        if instant(a["kickoff"]) != instant(e.get("date")):
+        kickoff = instant(e.get("date"))
+        p = a.get("locked") or a.get("latest")
+        if not kickoff or not p or instant(p["observed"]) >= kickoff:
             return None
-        return a.get("locked") or a.get("latest")
+        if instant(a["kickoff"]) != kickoff and not corrected(a,e):
+            return None
+        return p
     return state.get("own_picks", {}).get(e["id"])
 
 
@@ -92,6 +121,14 @@ def protect(before, after):
             history = row.get("pre_history", [])
             if saved[key].get("pre_history", [])[:len(history)] != history:
                 raise ValueError("odds history changed")
+            point = row.get("pre_latest")
+            if point:
+                replacement = saved[key].get("pre_latest")
+                if not replacement or not instant(replacement.get("at")):
+                    raise ValueError("latest pre-match observation lost")
+                if replacement != point and (instant(replacement["at"]) <= instant(point["at"])
+                        or instant(replacement["at"]) >= instant(replacement["kickoff"])):
+                    raise ValueError("invalid pre-match replacement")
             close = row.get("close_snapshot")
             if close and instant(close["kickoff"]) == instant(after["matches"].get(eid, {}).get("date")):
                 new = saved[key].get("close_snapshot")
@@ -111,10 +148,17 @@ def protect(before, after):
         if new["history"][:len(h)] != h or (old.get("sealed_at") and new["history"] != h):
             raise ValueError("forecast history")
         if new["history"] == h and old.get("latest") != new.get("latest"):
-            raise ValueError("forecast changed without revision")
+            p, q = old.get("latest"), new.get("latest")
+            if (not p or not q or old.get("sealed_at") or content(p) != content(q)
+                    or instant(q["observed"]) <= instant(p["observed"])):
+                raise ValueError("forecast changed without revision")
     for eid, a in store.items():
         kick = instant(a["kickoff"])
-        if not kick or kick != instant(after["matches"][eid]["date"]):
+        event = after["matches"][eid]
+        actual = instant(event.get("date"))
+        if not actual and before.get("forecast_archive",{}).get(eid) != a:
+            raise ValueError("undated forecast changed")
+        if not kick or (actual and kick != actual and not corrected(a,event)):
             raise ValueError("forecast schedule")
         last = None
         for r in a["history"]:
@@ -124,8 +168,8 @@ def protect(before, after):
             last = t
         p = a.get("latest")
         if bool(p) != bool(last) or (p and (not valid(p, kick) or
-                instant(p["observed"]) != last or p != after["own_picks"][eid]
-                or p["main"] != a["history"][-1]["main"])):
+                instant(p["observed"]) < last or p != after["own_picks"][eid]
+                or content(p["main"]) != content(a["history"][-1]["main"]))):
             raise ValueError("forecast projection")
         if a.get("locked") != (p if a.get("sealed_at") else None):
             raise ValueError("forecast lock")
