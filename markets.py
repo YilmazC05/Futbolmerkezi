@@ -94,9 +94,17 @@ def bsd_candidates(p, threshold=80):
     items=[x for k,v in values.items() if v is not None and v>=threshold and (x:=candidate(k,v)) is not None]
     return sorted(items,key=lambda x:(-x["prob"],x["key"]))
 
+def quote_period(row):
+    # BSD legacy default. Never map an explicit unknown period to FT.
+    raw = row.get("period")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return "FT"
+    return raw
+
+
 def normalized_quote(row):
-    """Interpret documented BSD odds vocabulary; do not infer missing period/line."""
-    p=norm(row.get("period") or "full-time")
+    """Interpret documented BSD odds vocabulary; use the legacy default for blank periods."""
+    p=norm(quote_period(row))
     if p in ("ft","fulltime","match","0","all","full","regular"):period="FT"
     elif p in ("ht","1h","firsthalf","half1","1sthalf","1"):period="HT"
     elif p in ("sh","2h","secondhalf","half2","2ndhalf","2"):period="SH"
