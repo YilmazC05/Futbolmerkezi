@@ -5,6 +5,8 @@ import os
 from collections import Counter
 from pathlib import Path
 from core import date, number
+from odds_snapshot import closing, pre
+from forecast_archive import current
 from markets import normalized_quote
 from model import measured_xg
 
@@ -19,10 +21,7 @@ def before(t, kick):
     return bool(d and kick and d < kick)
 
 def snapshot(row, kick):
-    if price(row.get("decimal_odds")) and before(row.get("last_observed_at"), kick):
-        return True
-    return any(isinstance(v, (tuple,list)) and len(v)==2 and price(v[1]) and before(v[0],kick)
-               for v in (row.get("history") or []))
+    return bool(pre(row,kick,kick))
 
 def count(s, event):
     eid = event["id"]
@@ -48,8 +47,10 @@ def count(s, event):
     flags = {}
     for bucket,label in (("picks","api"),("official_calls","main"),("own_picks","dc")):
         p = s.get(bucket,{}).get(eid) or {}
+        if label=="dc":p=current(s,event) or {}
         if p:
             out[label+"_any"] += 1
+        if p and p.get("kind")!="observed":out[label+"_archive"]+=1
         observed = p.get("kind") == "observed"
         timed = before(p.get("observed"),kick)
         if observed and not timed:
@@ -66,7 +67,7 @@ def count(s, event):
         if r.get("is_live") is True or (r.get("scope")!="pre-match" and r.get("is_live") is not False):
             continue
         if price(r.get("opening_decimal_odds")):out["opening"]=1
-        if price(r.get("closing_decimal_odds")):out["closing"]=1
+        if closing(r,kick):out["closing"]=1
         if snapshot(r,kick):
             out["pre"]=1
             if r.get("period") is not None and str(r["period"]).strip():
@@ -88,18 +89,18 @@ def report(s, cfg):
             continue
         cells[k].update(count(s,e))
     total=sum(cells.values(),Counter())
-    if not total["total"]:raise ValueError("Arşivde kapsam içi kayıt yok")
-    text=["# Futbol Merkezi · Veri envanteri", "",
-          f"Toplam {len(s['matches'])} kayıt, kapsam dışı {outside}. Kapsam içinde {total['ft']} geçerli bitiş skoru, {total['base']} tarih ve takım kimlikleri tam aday maç.",
-          f"Boş lig/sezon {sum(not v['total'] for v in cells.values())}. Tarihi eksik {total['missing_date']}. Geçersiz bitiş skoru {total['bad_score']}. Zaman kontrolü uyarısı {total['time_flags']} tahmin.",
-          "", "Biten = finished durumunda geçerli skorlu maç. Aday sayısı, yeterli geçmiş ve 90 dakika denetiminden önceki üst sınırdır. İY iki tarafın geçerli devre skorunu, xG iki tarafın ölçülmüş değerlerini gerektirir. Geçmiş xG’nin ne zaman erişilebilir olduğu bu sayımla kanıtlanmaz.",
-          "", "Oran ve tahmin tabloları yalnızca bitenleri kapsar. Açılış ve kapanış, en az bir kayıtlı fiyatı gösterir. Önce, başlama öncesinde gözlenen en az bir orandır. 1X2, 2,5 ve KG için tüm sonuçların maç öncesi gözlenmesi gerekir. Aynı anda alındıkları garanti edilmez.",
-          "", "API kayıtları ve Ana Model seçimleri ayrıdır. Önceden kaydedilmiş tahminlerde observed etiketi ve başlangıçtan erken gözlem aranır. Ortak, iki modelin de kayıtlı olduğu maçtır. Aynı pazar, dönem ve gol çizgisini de eşleştirir. Bunlar başarı oranı değildir.", ""]
+    if not total["total"]:raise ValueError("ArÅivde kapsam iÃ§i kayÄ±t yok")
+    text=["# Futbol Merkezi Â· Veri envanteri", "",
+          f"Toplam {len(s['matches'])} kayÄ±t, kapsam dÄ±ÅÄ± {outside}. Kapsam iÃ§inde {total['ft']} geÃ§erli bitiÅ skoru, {total['base']} tarih ve takÄ±m kimlikleri tam aday maÃ§.",
+          f"BoÅ lig/sezon {sum(not v['total'] for v in cells.values())}. Tarihi eksik {total['missing_date']}. GeÃ§ersiz bitiÅ skoru {total['bad_score']}. Zaman kontrolÃ¼ uyarÄ±sÄ± {total['time_flags']} tahmin.",
+          "", "Biten = finished durumunda geÃ§erli skorlu maÃ§. Aday sayÄ±sÄ±, yeterli geÃ§miÅ ve 90 dakika denetiminden Ã¶nceki Ã¼st sÄ±nÄ±rdÄ±r. Ä°Y iki tarafÄ±n geÃ§erli devre skorunu, xG iki tarafÄ±n Ã¶lÃ§Ã¼lmÃ¼Å deÄerlerini gerektirir. GeÃ§miÅ xGânin ne zaman eriÅilebilir olduÄu bu sayÄ±mla kanÄ±tlanmaz.",
+          "", "Oran ve tahmin tablolarÄ± yalnÄ±zca bitenleri kapsar. AÃ§Ä±lÄ±Å ve kapanÄ±Å, en az bir kayÄ±tlÄ± fiyatÄ± gÃ¶sterir. Ãnce, baÅlama Ã¶ncesinde gÃ¶zlenen en az bir orandÄ±r. 1X2, 2,5 ve KG iÃ§in tÃ¼m sonuÃ§larÄ±n maÃ§ Ã¶ncesi gÃ¶zlenmesi gerekir. AynÄ± anda alÄ±ndÄ±klarÄ± garanti edilmez.",
+          "", "API kayÄ±tlarÄ± ve Ana Model seÃ§imleri ayrÄ±dÄ±r. Ãnceden kaydedilmiÅ tahminlerde observed etiketi ve baÅlangÄ±Ã§tan erken gÃ¶zlem aranÄ±r. Ortak, iki modelin de kayÄ±tlÄ± olduÄu maÃ§tÄ±r. AynÄ± pazar, dÃ¶nem ve gol Ã§izgisini de eÅleÅtirir. Bunlar baÅarÄ± oranÄ± deÄildir.", ""]
     rows=[("Toplam",total)]+[(season,sum((v for (c,y),v in cells.items() if y==season),Counter())) for season in cfg["seasons"]]+[(f"{y} {c}",v) for (c,y),v in cells.items()]
     for title,columns in [
-        ("Skor ve istatistik",("Kayıt:total","Bitmeyen:unfinished","Biten:ft","Aday:base","İY:ht","xG:xg","Skor hatası:bad_score","Tarih yok:missing_date")),
-        ("Oran",("Biten:ft","Açılış:opening","Kapanış:closing","Önce:pre","1X2:1X2","2,5:2,5","KG:KG")),
-        ("Tahmin",("Biten:ft","API kayıt:api_any","API önce:api","Ana önce:main","DC önce:dc","Ortak:both","Aynı pazar:same","Zaman uyarısı:time_flags"))]:
+        ("Skor ve istatistik",("KayÄ±t:total","Bitmeyen:unfinished","Biten:ft","Aday:base","Ä°Y:ht","xG:xg","Skor hatasÄ±:bad_score","Tarih yok:missing_date")),
+        ("Oran",("Biten:ft","AÃ§Ä±lÄ±Å:opening","KapanÄ±Å:closing","Ãnce:pre","1X2:1X2","2,5:2,5","KG:KG")),
+        ("Tahmin",("Biten:ft","API kayÄ±t:api_any","API Ã¶nce:api","API diÄer:api_archive","Ana kayÄ±t:main_any","DC kayÄ±t:dc_any","Ana Ã¶nce:main","DC Ã¶nce:dc","Ortak:both","AynÄ± pazar:same","Zaman uyarÄ±sÄ±:time_flags"))]:
         cols=[x.split(":") for x in columns]
         text.extend(["## "+title,"","|Sezon ve lig|"+"|".join(h for h,k in cols)+"|","|---|"+"---:|"*len(cols)])
         for label,v in rows:
