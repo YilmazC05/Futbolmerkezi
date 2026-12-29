@@ -1,0 +1,77 @@
+name: Futbol Merkezi · Arşiv envanteri
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/inventory.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        with:
+          path: .cache-data/state.enc
+          key: inventory-read-${{ github.run_id }}
+          restore-keys: football-state-v2-
+          fail-on-cache-miss: true
+      - name: Mevcut arşivi salt okunur incele
+        env:
+          CACHE_PASS: ${{ secrets.STATE_KEY || secrets.BSD_API_TOKEN }}
+        run: |
+          python - <<'PY'
+          # Futbol Merkezi V2 - archive protection
+          import datetime as dt
+          import gzip, hashlib, hmac, io, json, os, subprocess, sys, zipfile
+          from pathlib import Path
+
+          state = Path(".state/state.json")
+          cache = Path(".cache-data/state.enc")
+          baseline = Path(".state/before.json")
+          magic = b"FM3:"
+          minimum = {"matches":23742, "own_picks":265, "picks":3667, "official_calls":1}
+          def check(raw):
+              obj = json.loads(raw)
+              for k in (*minimum, "odds", "details", "teams", "leagues", "seasons", "stamps", "standings"):
+                  if not isinstance(obj.get(k),dict) or len(obj[k]) < minimum.get(k,0):
+                      raise ValueError(k)
+              if not obj["leagues"] or not obj["seasons"]:
+                  raise ValueError("empty")
+              for eid,e in obj["matches"].items():
+                  if str(e["id"]) != eid:
+                      raise ValueError("match")
+              when = dt.datetime.fromisoformat(obj["synced"])
+              if not when.tzinfo: raise ValueError("timestamp")
+              return obj
+
+          def crypt(data, decrypt=False):
+              args=["openssl","enc","-aes-256-cbc","-pbkdf2","-iter","200000","-pass","env:CACHE_PASS"]
+              args += ["-d"] if decrypt else ["-salt"]
+              return subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
+
+          def tag(body):
+              key=hashlib.pbkdf2_hmac("sha256",os.environ["CACHE_PASS"].encode(),b"FM-state-auth-"+body[:16],200000)
+              return hmac.digest(key,body,"sha256")
+
+          def decode(data):
+              if data.startswith(magic):
+                  body=data[36:]
+                  if not hmac.compare_digest(data[4:36],tag(body)): raise ValueError("tag")
+                  raw=gzip.decompress(crypt(body,True))
+              elif data.startswith(b"Salted__"):
+                  raw=crypt(data,True)
+              else: raise ValueError("format")
+              return raw,check(raw)
+          from inventory import emit
+          raw,obj=decode(cache.read_bytes())
+          emit(obj,json.loads(Path("config.json").read_text()))
+          PY
