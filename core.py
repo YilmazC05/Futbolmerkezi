@@ -118,7 +118,7 @@ def odds_projection(r):
     if n is None and r.get("closing_decimal_odds") is None: return None
     return {k:r.get(k) for k in ("bookmaker_slug","market","market_name","period","line","outcome","outcome_name","decimal_odds","opening_decimal_odds","previous_decimal_odds","closing_decimal_odds","movement","opening_at","closing_at","updated_at","bookmaker_count","is_live","push","scope")}
 def odds_key(r): return "|".join(str(r.get(k)) if r.get(k) is not None else "" for k in ("market","period","line","outcome","is_live","scope"))
-def update_odds(storage, rows, observed, event=None):
+def update_odds(storage, rows, observed, event=None, *, requested_nonlive=False):
     from odds_snapshot import capture, instant, price
     seen = instant(observed)
     if not seen: return
@@ -132,7 +132,8 @@ def update_odds(storage, rows, observed, event=None):
         last=instant(old.get("last_observed_at"))
         if last and last>=seen: continue
         p["last_observed_at"]=observed
-        if event: capture(p,old,event,seen)
+        if event:
+            capture(p,old,event,seen,filtered=requested_nonlive is True and row.get("_filtered_nonlive") is True)
         hist=old.get("history",[])
         n=price(p["decimal_odds"])
         if n is not None and (not hist or hist[-1][1]!=n):

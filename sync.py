@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """GitHub Actions collector: progressively fills current season, without leaking a token."""
+from time import perf_counter
+from collections import Counter
 import argparse, json, os, sys
 from pathlib import Path
 from datetime import timedelta
@@ -97,7 +99,18 @@ def fetch_odds(s, api, e, ttl, retry=False):
         return
     seen = now()
     store = s["odds"].setdefault(eid,{})
-    update_odds(store,rows,seen.isoformat(),e)
+    requested = scope == "pre-match" and args.get("is_live") == "false"
+    if requested and e["status"] == "upcoming":
+        counts = getattr(api, "raw_flags", None)
+        if counts is not None:
+            for row in rows:
+                if norm(row.get("market")) == "1x2":
+                    flag = row.get("is_live")
+                    counts["absent" if "is_live" not in row else "null" if flag is None else
+                           "false" if flag is False else "true" if flag is True else "other"] += 1
+                    if row.get("_filtered_nonlive") is not True:
+                        counts["filter_unconfirmed"] += 1
+    update_odds(store,rows,seen.isoformat(),e,requested_nonlive=requested)
     p = s["picks"].get(eid)
     if p and p.get("kind") == "observed" and e["status"] == "upcoming" and seen < kick:
         quote = snapshot(store,kick,seen).get("FT|1x2||" + p["pick"])
@@ -145,6 +158,7 @@ def odds_diagnostics(state, at):
                 elif r.get("updated_at") and (not updated or updated > seen):
                     stats["bad_provider_time"] += 1
         selected = snapshot(rows,kick,at)
+        stats["filtered_prices"] += sum(selected.get(k,{}).get("source") == "filtered_pre" for k in RESULTS)
         stats["fixtures_with_%d_prices" % sum(k in selected for k in RESULTS)] += 1
     return dict(stats)
 
@@ -397,6 +411,8 @@ def main():
         if not token: sys.exit("BZZOIRO_TOKEN eksik. GitHub Actions secret olarak tan\u0131mlay\u0131n.")
         state["errors"]=[]
         api=API(token,state,CFG["bootstrap_budget"] if args.bootstrap or not state["matches"] else CFG["run_budget"],CFG["request_budget"])
+        api.raw_flags = Counter()
+        started = perf_counter()
         rate_denial=False
         try:
             collect(state,api,args.history or CFG["history"])
@@ -408,6 +424,9 @@ def main():
             state["errors"].append(str(ex)); print(ex)
         finally:
             print(f"Bu \u00e7al\u0131\u015ft\u0131rma: {api.used} istek; bug\u00fcnk\u00fc yerel saya\u00e7: {state.get('quota',{}).get('used',0)}.")
+            print("1X2 (raw flags)", dict(api.raw_flags))
+            print(f"collect {perf_counter()-started:.2f}s")
+            started = perf_counter()
             # API collection is saved first: a public page failure must not discard scores.
             state["synced"]=now().isoformat()
             save(state)
@@ -427,6 +446,9 @@ def main():
             print(f"Ba\u011f\u0131ms\u0131z model: {own_count} yerel ma\u00e7 \u00f6ncesi kay\u0131t.")
             save(state)
     if not state["matches"]: sys.exit("Hen\u00fcz veri al\u0131namad\u0131; e\u015fle\u015fme/eri\u015fim raporunu Actions logunda kontrol edin.")
-    build(state,CFG,ROOT/"site")
+    if not args.render_only: print(f"public + models + save {perf_counter()-started:.2f}s")
+    started = perf_counter()
+    build(state,CFG,ROOT/"site",cache_dir=os.getenv("FM_RENDER_CACHE"))
+    print(f"HTML {perf_counter()-started:.2f}s")
     print(f"{len(state['matches'])} ma\u00e7; {len(state['picks'])} sa\u011flay\u0131c\u0131 tahmini; {len(state['details'])} detay kayd\u0131.")
 if __name__=="__main__": main()
