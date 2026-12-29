@@ -217,4 +217,145 @@ def update_independent(state,asof=None):
                 continue
             p["observed"]=recorded.isoformat()
             if append(a,p):dest[e["id"]]=p
+    update_hybrid(state, now() if realtime else asof, realtime)
     return len(dest)
+
+# HYB from experiment.py. No SciPy dependency in the daily workflow.
+HY_KEYS = ("FT|1x2||H","FT|1x2||D","FT|1x2||A","FT|ou|2.5|O",
+           "FT|ou|2.5|U","FT|btts||Y","FT|btts||N")
+
+def _hy_fit(rows, base):
+    """Same bounded penalized DC likelihood, solved by projected gradient."""
+    ids = {t:i for i,t in enumerate(dict.fromkeys(t for a,b,*_ in rows for t in (a,b)))}
+    n = len(ids)
+    data = []
+    for a,b,x,y,w,z in rows:
+        h,v = (sum(base)/2,)*2 if z else base
+        data.append((ids[a],ids[b],x,y,w,h,v))
+    def objective(beta):
+        grad = [6*t for t in beta]
+        loss = 3*sum(t*t for t in beta)
+        scale = list(map(math.exp,beta))
+        for i,j,x,y,w,h,v in data:
+            u = h*scale[i]*scale[n+j]
+            v = v*scale[j]*scale[n+i]
+            c = .07*u*v if x==y==0 else 0.
+            d = -.07*u if x==0 and y==1 else 0.
+            f = -.07*v if x==1 and y==0 else 0.
+            tau = 1+c+d+f+.07*(x==y==1)
+            loss += w*(u+v-x*math.log(u)-y*math.log(v)-math.log(tau))
+            g = w*(u-x-(c+d)/tau)
+            t = w*(v-y-(c+f)/tau)
+            grad[i]+=g; grad[n+j]+=g
+            grad[j]+=t; grad[n+i]+=t
+        return loss,grad
+    beta = [0.]*(2*n)
+    loss,grad = objective(beta)
+    step = .02
+    for _ in range(160):
+        if max(abs(clamp(b-g,-.65,.65)-b) for b,g in zip(beta,grad)) < 1e-5:
+            return {t:(math.exp(beta[i]),math.exp(beta[n+i])) for t,i in ids.items()}
+        for _ in range(24):
+            nxt = [clamp(b-step*g,-.65,.65) for b,g in zip(beta,grad)]
+            shift = [a-b for a,b in zip(nxt,beta)]
+            val,newgrad = objective(nxt)
+            if val <= loss + .0001*sum(a*b for a,b in zip(shift,grad)):
+                break
+            step *= .5
+        else:
+            return None
+        denom = sum(s*(a-b) for s,a,b in zip(shift,newgrad,grad))
+        if denom>0:
+            step = min(.2,sum(s*s for s in shift)/denom)
+        beta,loss,grad = nxt,val,newgrad
+    return None
+
+def _hy_train(prior,cut):
+    league = next(iter(fit_leagues(prior,{},cut).values()),None)
+    if not league:return None
+    base = league["home"],league["away"]
+    rating,form = defaultdict(float),defaultdict(list)
+    rows = []
+    for e in sorted(prior,key=lambda e:date(e["date"])):
+        age = (cut-date(e["date"])).total_seconds()/86400
+        if not 0<age<=730:continue
+        a,b,x,y = e["home_id"],e["away_id"],e["hs"],e["as"]
+        z = bool((e.get("meta") or {}).get("neutral_ground"))
+        rows.append((a,b,x,y,2**(-age/180),z))
+        sign = (x>y)-(x<y)
+        expect = 1/(1+10**((rating[b]-rating[a]-(0 if z else 55))/400))
+        delta = 20*min(2,math.sqrt(max(1,abs(x-y))))*((1+sign)/2-expect)
+        rating[a]+=delta; rating[b]-=delta
+        form[a].append(sign); form[b].append(-sign)
+    dc = _hy_fit(rows,base)
+    if not dc:return None
+    return league,dc,rating,form
+
+def _hy_probs(fit,e):
+    league,dc,rating,form = fit
+    a,b = e["home_id"],e["away_id"]
+    if (a,"home") not in league["strengths"] or (b,"away") not in league["strengths"]:return
+    h,v = league["home"],league["away"]
+    if (e.get("meta") or {}).get("neutral_ground"):h=v=(h+v)/2
+    def vector(u,w,rho):
+        matrix = score_matrix(clamp(u,.15,4.5),clamp(w,.15,4.5),rho)
+        home=draw=under=no=0.
+        for (x,y),p in matrix.items():
+            if x>y:home+=p
+            if x==y:draw+=p
+            if x+y<3:under+=p
+            if not x or not y:no+=p
+        return home,draw,1-home-draw,1-under,under,1-no,no
+    p = vector(h*dc[a][0]*dc[b][1],v*dc[b][0]*dc[a][1],-.07)
+    gap = rating[a]-rating[b]+5*(sum(form[a][-5:])-sum(form[b][-5:]))
+    ratio = math.exp(clamp(gap/600,-.8,.8))
+    q = vector(h*ratio,v/ratio,0)
+    return tuple((u+w)/2 for u,w in zip(p,q))
+
+def update_hybrid(state,at,realtime=False):
+    from core import TZ
+    from backtest import valid
+    from collections import Counter
+    # Use a separate first/latest/locked archive. Do not touch DC records.
+    archive = state.setdefault("hyb_archive",{})
+    view = {"forecast_archive":archive}
+    events = list(state["matches"].values())
+    pending,history = defaultdict(list),defaultdict(list)
+    def identity(e):
+        return e["code"],date(e["date"]),e["home_id"],e["away_id"]
+    counts = Counter()
+    for e in events:
+        kick = instant(e.get("date"))
+        if not kick or not e.get("code") or not e.get("home_id") or not e.get("away_id"):continue
+        if valid(e):
+            history[e["code"]].append(e)
+            counts[identity(e)]+=1
+        if e["id"] in archive:
+            reconcile(view,e,at)
+        if e["status"]=="upcoming" and at<kick<=at+timedelta(days=14) and e["home_id"]!=e["away_id"]:
+            counts[identity(e)]+=1
+            pending[e["code"]].append(e)
+    cut = at.astimezone(TZ).replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(microseconds=1)
+    limit = cut-timedelta(hours=24)
+    total = 0
+    for league,fixtures in pending.items():
+        prior = [e for e in history[league] if counts[identity(e)]==1 and date(e["date"])<=limit]
+        fit = _hy_train(prior,cut)
+        if not fit:continue
+        for e in fixtures:
+            if counts[identity(e)]!=1:continue
+            probs = _hy_probs(fit,e)
+            if not probs:continue
+            kick = instant(e["date"])
+            items = [candidate(k,100*p,"core") for k,p in zip(HY_KEYS,probs)]
+            odds = state.get("odds",{}).get(e["id"],{})
+            attach_quotes(items,odds,verified=snapshot(odds,kick,at))
+            main = min(items,key=lambda x:(-x["prob"],x["key"]))
+            seen = now() if realtime else at
+            if seen>=kick:continue
+            entry = reconcile(view,e,seen)
+            p = dict(kind="observed",version="HYB-1",observed=seen.isoformat(),
+                     kickoff=e["date"],training_cutoff=limit.isoformat(),league_n=fit[0]["n"],
+                     main=main,markets=items)
+            if entry and append(entry,p):total+=1
+    print("HYB forecasts",total)
