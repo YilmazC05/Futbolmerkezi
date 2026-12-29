@@ -130,25 +130,20 @@ def predict(f,a,b,neutral,cal):
     out['HYG']=tuple(geo[i]/sum(geo[j] for j in idx) for idx in PARTS for i in idx)
     return out
 
-def market(rows,kick):
-    books=defaultdict(dict)
-    for r in rows.values():
-        if r.get('is_live') is True or r.get('scope')!='pre-match' or not r.get('period'):continue
-        key=normalized_quote(r)
-        if key not in KEYS:continue
-        i=KEYS.index(key)
-        book=str(r.get('bookmaker_slug') or 'consensus')
-        if price(r.get('closing_decimal_odds')):
-            books['close',book,''][i]=1/float(r['closing_decimal_odds'])
-        for item in list(r.get('history') or [])+[(r.get('last_observed_at'),r.get('decimal_odds'))]:
-            if isinstance(item,(list,tuple)) and len(item)==2 and price(item[1]):
-                t=date(item[0])
-                if t and t<kick:books['pre',book,t][i]=1/float(item[1])
+def market(rows,kick,ages=None):
+    from odds_snapshot import snapshot
     out={}
-    for (mode,book,t),d in sorted(books.items()):
-        for k,idx in enumerate(PARTS):
-            if all(i in d for i in idx):
-                out[mode,k]={i:d[i]/sum(d[j] for j in idx) for i in idx}
+    books=sorted({r.get("bookmaker_slug") or "consensus" for r in rows.values()},
+                 key=lambda b:(b!="consensus",b))
+    for mode in ("pre","close"):
+        for book in books:
+            q=snapshot(rows,kick,mode=mode,book=book)
+            for k,idx in enumerate(PARTS):
+                if (mode,k) in out or not all(KEYS[i] in q for i in idx):continue
+                d={i:1/q[KEYS[i]]["price"] for i in idx}
+                out[mode,k]={i:v/sum(d.values()) for i,v in d.items()}
+                if ages is not None:
+                    ages[mode,k]={i:q[KEYS[i]]["age_seconds"] for i in idx}
     return out
 
 def fresh():return {t:.2 for t in (.5,.7,.85,1.,1.15)}
@@ -162,7 +157,7 @@ def update(cal,pred,y):
             total=sum(weights.values())
             for t in weights:weights[t]=weights[t]/total
 
-def run(s,cfg):
+def run(s,cfg,audit=None):
     codes={r[0] for r in cfg['leagues']}
     days=defaultdict(list);counts=Counter()
     def ident(e):return (e['code'],date(e['date']),e['home_id'],e['away_id'])
@@ -185,6 +180,8 @@ def run(s,cfg):
             eligible+=1
             c=e['code']
             if c not in fits:fits[c]=train([r for r in hist[c] if date(r['date'])<=limit],cut)
+            if fits[c] and audit is not None:
+                audit[c,day]=(limit.isoformat(),fits[c][-1]["n"])
             if fits[c]:
                 p=predict(fits[c],e['home_id'],e['away_id'],bool((e.get('meta') or {}).get('neutral_ground')),cal)
                 if p:batch.append((e,p))
@@ -196,7 +193,8 @@ def run(s,cfg):
             kick=date(e['date'])
             pending.append((kick,pred,y))
             sea=e['season'][:4]
-            prices=market(s.get('odds',{}).get(e['id'],{}),kick)
+            ages={}
+            prices=market(s.get('odds',{}).get(e['id'],{}),kick,ages)
             for name,p in pred.items():
                 top=best(p)
                 picks=[best(p,idx) for idx in PARTS]
@@ -213,6 +211,7 @@ def run(s,cfg):
                 r[10+top]+=1;r[20+top]+=top in y
                 for (mode,k),d in prices.items():
                     q=quotes[mode,k,name]
+                    for i,age in ages[mode,k].items():q["age",i]+=age
                     q['n']+=1;q['abs']+=sum(abs(p[i]-d[i]) for i in d)/len(d)
                     q['loss']+=loss[k];q['ref']-=log(d[y[k]])
                     q['same']+=picks[k]==max(d,key=d.get)
@@ -221,10 +220,13 @@ def run(s,cfg):
     return (eligible,n,ndays),stats,lines,quotes
 
 def emit(s,cfg):
-    meta,stats,lines,quotes=run(s,cfg)
+    audit={}
+    meta,stats,lines,quotes=run(s,cfg,audit)
+    for (c,day),(cut,n) in sorted(audit.items()):
+        print("OFFLINE-v2",c,day,"cutoff",cut,"xG=False","training_n",n)
     assert meta[1]>0
-    report=['# Model deneyleri',str(s.get('synced')),str(meta),
-        '|Dönem|Model|N|Doğru|Güven %|MS doğru|2,5 doğru|KG doğru|MS kayıp|2,5 kayıp|KG kayıp|Brier|',
+    report=['# Model deneyleri','OFFLINE-v2 Â· xG yok. Kesim, Ä°stanbul gÃ¼n baÅlangÄ±cÄ±ndan 24 saat ve 1 Âµs Ã¶nce. CanlÄ± DC performansÄ± ayrÄ±dÄ±r.',str(s.get('synced')),str(meta),
+        '|DÃ¶nem|Model|N|DoÄru|GÃ¼ven %|MS doÄru|2,5 doÄru|KG doÄru|MS kayÄ±p|2,5 kayÄ±p|KG kayÄ±p|Brier|',
         '|---|---|'+'---:|'*10]
     for (period,name),r in sorted(stats.items()):
         n=r['n']
@@ -237,7 +239,7 @@ def emit(s,cfg):
             print('LIG',name,*[f"{c}/{x['ok']}/{x['n']}/{x['loss']/x['n']:.5f}" for (m,c),x in sorted(lines.items()) if m==name])
     for (mode,k,name),q in sorted(quotes.items()):
         n=q['n']
-        print('PRICE',mode,k,name,n,round(100*q['abs']/n,4),round(q['loss']/n,5),round(q['ref']/n,5),q['same'])
+        print('PRICE',mode,k,name,n,{KEYS[i]:round(q['age',i]/n) for i in PARTS[k]},round(100*q['abs']/n,4),round(q['loss']/n,5),round(q['ref']/n,5),q['same'])
     print('META',*meta,len(quotes))
     body='\n'.join(report)
     print(body)
