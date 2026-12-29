@@ -37,6 +37,11 @@ def project_event(r, code=None, season=None):
     if not isinstance(r,dict) or not r.get("id"): return None
     status=str(r.get("status","")).lower().replace("_","")
     status={"notstarted":"upcoming","inprogress":"live","ended":"finished","completed":"finished","canceled":"cancelled"}.get(status,status)
+    period=r.get("period")
+    phase=norm(status)
+    if phase in ("1sthalf","firsthalf","2ndhalf","secondhalf"):
+        status="live"
+        period="2H" if phase in ("2ndhalf","secondhalf") else "1H"
     meta={k:r[k] for k in ("referee","referee_id","venue","home_coach","away_coach","weather","pitch_condition","attendance","neutral_ground","is_derby","travel_distance","group_name","round_name","stage","extra_time_score","penalty_shootout") if r.get(k) is not None}
     ht=r.get("half_time_score",r.get("halftime_score"))
     ht=ht if isinstance(ht,dict) else {}
@@ -45,7 +50,7 @@ def project_event(r, code=None, season=None):
        "home_id":team_id(r,"home"),"away_id":team_id(r,"away"),"hs":integer(r.get("home_score")),"as":integer(r.get("away_score")),
        "hh":integer(first(r,"home_score_ht","home_ht_score","home_score_half_time","home_halftime_score","home_score_halftime","ht_home_score") if first(r,"home_score_ht","home_ht_score","home_score_half_time","home_halftime_score","home_score_halftime","ht_home_score") is not None else ht.get("home")),
        "ah":integer(first(r,"away_score_ht","away_ht_score","away_score_half_time","away_halftime_score","away_score_halftime","ht_away_score") if first(r,"away_score_ht","away_ht_score","away_score_half_time","away_halftime_score","away_score_halftime","ht_away_score") is not None else ht.get("away")),
-       "minute":integer(r.get("current_minute")),"period":r.get("period"),"meta":meta}
+       "minute":integer(r.get("current_minute")),"period":period,"meta":meta}
 def finished(e): return e.get("status")=="finished" and e.get("hs") is not None and e.get("as") is not None
 def outcome(e):
     if not finished(e): return None
