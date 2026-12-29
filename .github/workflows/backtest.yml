@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/backtest.yml']
+    paths: ['.github/workflows/backtest.yml', 'backtest.py']
 permissions:
   contents: read
 jobs:
