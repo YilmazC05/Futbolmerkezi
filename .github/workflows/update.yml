@@ -1,7 +1,18 @@
 name: Futbol Merkezi V2 · veri ve yayın
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'render.py'
+      - 'ui_tr.py'
+      - 'assets/**'
+      - 'config.json'
   workflow_dispatch:
     inputs:
+      render_only:
+        description: "Sadece siteyi yayımla (mevcut arşiv, sıfır futbol API isteği)"
+        type: boolean
+        default: false
       bootstrap:
         description: "İlk kurulum: daha yüksek tek çalıştırma kotası"
         type: boolean
@@ -30,7 +41,14 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      FM_RENDER_ONLY: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.render_only)) && 'yes' || 'no' }}
     steps:
+      - name: Birbiriyle uyumsuz seçenekleri durdur
+        if: env.FM_RENDER_ONLY == 'yes' && (inputs.bootstrap || inputs.history || inputs.recovery_id)
+        run: |
+          echo "::error::Sadece yayın için kurulum ve geçmiş kapalı olmalı, kurtarma numarası boş kalmalı."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -190,10 +208,24 @@ jobs:
         continue-on-error: true
         with:
           path: .cache-data/public-pages
-          key: fm-html-v1-${{ hashFiles('*.py') }}-${{ steps.page_week.outputs.week }}
+          key: fm-html-v1-${{ hashFiles('*.py', 'config.json', 'assets/**') }}-${{ steps.page_week.outputs.week }}
           restore-keys: |
-            fm-html-v1-${{ hashFiles('*.py') }}-
+            fm-html-v1-${{ hashFiles('*.py', 'config.json', 'assets/**') }}-
+      - name: Arşivden yayın oluştur (futbol API isteği yok)
+        if: env.FM_RENDER_ONLY == 'yes'
+        env:
+          FM_RENDER_CACHE: .cache-data/public-pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s .state/state.json
+          cmp -s .state/before.json .state/state.json
+          python -u sync.py --render-only
+          cmp -s .state/before.json .state/state.json
+          test -s site/second.html
+          echo "Sadece yayın tamamlandı. Arşiv ve veri zamanı korundu."
       - name: Verileri güncelle ve HTML üret
+        if: env.FM_RENDER_ONLY == 'no'
         env:
           FM_RENDER_CACHE: .cache-data/public-pages
           BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
@@ -209,17 +241,19 @@ jobs:
           python -u sync.py "${args[@]}"
       - name: Kayıtları karşılaştır ve şifreli kopyayı doğrula
         id: guard
+        if: env.FM_RENDER_ONLY == 'no'
         env:
           GH_TOKEN: ${{ github.token }}
           CACHE_PASS: ${{ secrets.STATE_KEY || secrets.BSD_API_TOKEN }}
         run: python "$RUNNER_TEMP/archive_guard.py" save
       - name: Şifreli durumu sakla
+        if: env.FM_RENDER_ONLY == 'no'
         uses: actions/cache/save@v4
         with:
           path: .cache-data/state.enc
           key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Günlük ve elle başlatılan şifreli yedek
-        if: steps.guard.outputs.backup == 'true'
+        if: env.FM_RENDER_ONLY == 'no' && steps.guard.outputs.backup == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: encrypted-state-backup

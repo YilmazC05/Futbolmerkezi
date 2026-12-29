@@ -135,10 +135,16 @@ def second_half_page(s,events):
         alert='<p style="color:#a12e32">'+ " \u00b7 ".join(reds)+'</p>' if reds else ""
         minute=integer(e.get("minute"))
         clock_text=f"{minute}\u2032" if minute is not None else "2. yar\u0131"
-        head=(f'<a href="matches/{esc(e["id"])}.html"><b>{esc(e["home"])} {score(e)} {esc(e["away"])}</b></a>'
-              f' \u00b7 {clock_text} \u00b7 \u0130Y {e["hh"]}\u2013{e["ah"]}')
+        from urllib.parse import quote
+        path = quote(str(e["id"]),safe="")
+        head = (f'<a href="matches/{path}.html" style="color:inherit;overflow-wrap:anywhere">'
+                f'{esc(e["home"])} {score(e)} {esc(e["away"])}</a>')
+        info = f'<p>{clock_text} \u00b7 \u0130Y {e["hh"]}\u2013{e["ah"]}</p>'
         rows=[[esc(label),f"<b>%{prob:.2f}</b>",esc(name)] for prob,name,label in options]
-        cards.append((options[0][0],panel(head,alert+table(["Beklenen","Ma\u00e7 \u00f6ncesi","Model"],rows))))
+        body = alert+table(["Beklenen","Ma\u00e7 \u00f6ncesi","Model"],rows)
+        card = (f'<section class="panel"><div class="section-head"><h2>{head}</h2></div>'
+                f'{info}{body}</section>')
+        cards.append((options[0][0],card))
     return ('<h1>2. Yar\u0131 \u00b7 %80 \u00fczeri</h1><p>Ma\u00e7 \u00f6ncesinde %80\u2019i a\u015fan ve son skorda hen\u00fcz ger\u00e7ekle\u015fmeyen se\u00e7enekler. '
             'Yaln\u0131zca ilk yar\u0131 skoru ve g\u00fcncel skoru bulunan canl\u0131 ma\u00e7lar g\u00f6sterilir.</p>'
             '<p class="muted">Y\u00fczdeler ma\u00e7 \u00f6ncesine aittir. Skor, dakika ve kart bilgileri son g\u00fcncellemeye ba\u011fl\u0131d\u0131r. '
