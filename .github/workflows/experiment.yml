@@ -25,7 +25,7 @@ jobs:
           key: backtest-read-${{ github.run_id }}
           restore-keys: football-state-v2-
           fail-on-cache-miss: true
-      - name: Sonuçları gün gün değerlendir
+      - name: Elo zaman ağırlıklarını da gün gün değerlendir
         env:
           OPENBLAS_NUM_THREADS: "1"
           CACHE_PASS: ${{ secrets.STATE_KEY || secrets.BSD_API_TOKEN }}
