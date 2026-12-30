@@ -246,21 +246,6 @@ jobs:
           cmp -s .state/before.json .state/state.json
           test -s site/second.html
           echo "Sadece yayın tamamlandı. Arşiv ve veri zamanı korundu."
-      - name: Verileri güncelle ve HTML üret
-        if: env.FM_RENDER_ONLY == 'no'
-        env:
-          FM_RENDER_CACHE: .cache-data/public-pages
-          BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
-          BOOTSTRAP: ${{ inputs.bootstrap }}
-          HISTORY: ${{ inputs.history }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          args=()
-          [[ "$BOOTSTRAP" == "true" ]] && args+=(--bootstrap)
-          [[ "$HISTORY" == "true" ]] && args+=(--history)
-          test -s .state/state.json
-          python -u sync.py "${args[@]}"
       - name: Google pre-match import (read only)
         if: env.FM_RENDER_ONLY == 'no'
         env:
@@ -353,6 +338,21 @@ jobs:
                   print('::warning::FM_BRIDGE import skipped. Google records retained.')
           if __name__=='__main__': run()
           PYBRIDGE
+      - name: Verileri güncelle ve HTML üret
+        if: env.FM_RENDER_ONLY == 'no'
+        env:
+          FM_RENDER_CACHE: .cache-data/public-pages
+          BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          HISTORY: ${{ inputs.history }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          [[ "$BOOTSTRAP" == "true" ]] && args+=(--bootstrap)
+          [[ "$HISTORY" == "true" ]] && args+=(--history)
+          test -s .state/state.json
+          python -u sync.py "${args[@]}"
       - name: Kayıtları karşılaştır ve şifreli kopyayı doğrula
         id: guard
         if: env.FM_RENDER_ONLY == 'no'
@@ -395,4 +395,3 @@ jobs:
       - name: Yayınla
         id: deployment
         uses: actions/deploy-pages@v4
-
