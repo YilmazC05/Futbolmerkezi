@@ -661,7 +661,7 @@ def fixture_feed(events, synced, generated, demo=False):
         if kickoff is None:
             continue
         if status == "upcoming":
-            if not ref < kickoff <= end:
+            if not ref - timedelta(hours=4) <= kickoff <= end:
                 continue
         elif not ref - timedelta(hours=4) <= kickoff <= ref + timedelta(minutes=5):
             continue
