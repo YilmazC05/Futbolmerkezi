@@ -29,10 +29,46 @@ def football_fields(value):
     return found or {}
 
 
+def request_group(url):
+    """Fixed labels only. Keep IDs, addresses and query values out of logs."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        parts = u.path[len(urllib.parse.urlsplit(BASE).path):].strip('/').split('/')
+        q = urllib.parse.parse_qs(u.query, keep_blank_values=True)
+        if parts == ['events']:
+            if 'team_id' in q: return 'team_results'
+            if 'date_from' in q or 'date_to' in q: return 'fixture_window'
+            return 'season_schedule'
+        if parts == ['events','live']: return 'live'
+        if parts == ['predictions']:
+            return 'forecast_window' if 'date_from' in q else 'forecast_season'
+        if parts == ['odds']:
+            return 'odds_pre' if q.get('is_live') == ['false'] else 'odds_other'
+        if parts == ['leagues']: return 'leagues'
+        if len(parts) == 2:
+            return {'events':'match_detail','referees':'referee'}.get(parts[0],'other')
+        if len(parts) == 3:
+            return {
+                ('leagues','seasons'):'seasons', ('leagues','standings'):'standings',
+                ('events','metadata'):'metadata', ('events','h2h'):'h2h',
+                ('events','lineups'):'lineups', ('events','stats'):'stats',
+                ('events','incidents'):'incidents', ('teams','form'):'team_form',
+                ('teams','squad'):'squad', ('teams','player-stats'):'player_stats'
+            }.get((parts[0],parts[2]),'other')
+    except Exception:
+        pass
+    return 'other'
+
+
 class Meter:
     """Per-run aggregates only. Never retain headers, URLs, tokens or response bodies."""
     def __init__(self):
         self.counts = Counter()
+        self.groups = Counter()
+        self.blocked = Counter()
+        self.retry_groups = Counter()
+        self.first_rate = None
+        self.remaining_rises = 0
         self.by_event = Counter()
         self.last_rate = {}
         self.category = 'other'
@@ -45,9 +81,13 @@ class Meter:
             policy = football_fields(headers.get("RateLimit-Policy"))
             if 'r' in rate:
                 self.counts['rate_samples'] += 1
+                if rate['r'] > self.last_rate.get('remaining', rate['r']):
+                    self.remaining_rises += 1
                 self.last_rate = dict(attempt=attempt, remaining=rate['r'], reset_seconds=rate.get('t'))
                 if policy.get('w') == 86400 and policy.get('q',0) >= rate['r']:
                     self.last_rate.update(limit=policy['q'], account_used=policy['q']-rate['r'])
+                if self.first_rate is None:
+                    self.first_rate = dict(self.last_rate)
             if getattr(response, 'code', None) == 429:
                 delay = headers.get("Retry-After")
                 if isinstance(delay,str) and delay.isascii() and delay.isdigit() and len(delay)<=9:
@@ -81,6 +121,10 @@ class Meter:
                 self.counts[category+'_closing_pair_present'] += 1
 
     def report(self, total, quota):
+        print('FM_DAGILIM', json.dumps(dict(http=dict(self.groups), total=sum(self.groups.values()),
+              matches_run_total=sum(self.groups.values()) == total,
+              blocked_before_send=dict(self.blocked), retries_included=dict(self.retry_groups),
+              first_provider_sample=self.first_rate, remaining_rises=self.remaining_rises), sort_keys=True))
         costs = list(self.by_event.values())
         print('FM_KOTA', json.dumps(dict(local_day=quota.get('day'), local_used=quota.get('used'),
               run_http=total, last_provider_sample=self.last_rate or None,
@@ -108,10 +152,15 @@ class API:
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
         category = 'live' if path == 'events/live/' else self.meter.category
+        group = request_group(url)
         for tries in range(3):
             if self.used >= self.run_budget or self.state["quota"]["used"] >= self.daily_budget:
+                self.meter.blocked[group] += 1
                 raise StopBudget("\u0130stek b\xfct\xe7esi doldu; ilerleme sonraki \xe7al\u0131\u015ft\u0131rmada s\xfcrer.")
             time.sleep(max(0, .12-(time.monotonic()-self.last)))
+            self.meter.groups[group] += 1
+            if tries:
+                self.meter.retry_groups[group] += 1
             self.used += 1
             self.meter.attempt(category, tries)
             self.state["quota"]["used"] += 1
