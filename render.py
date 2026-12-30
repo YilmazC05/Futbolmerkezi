@@ -642,6 +642,40 @@ class FinishedPages:
         return body
 
 
+def fixture_feed(events, synced, generated, demo=False):
+    """Public schedule for the read-only consumer. kick is Unix milliseconds."""
+    from forecast_archive import instant
+    source = instant(synced)
+    ref = source if demo and source else generated
+    end = ref + timedelta(hours=48)
+    rows = {}
+    conflicts = set()
+    for e in events:
+        status = e.get("status")
+        if status not in ("upcoming", "live"):
+            continue
+        eid = str(e.get("id", ""))
+        if not eid.isascii() or not eid.isdecimal() or eid.startswith("0"):
+            continue
+        kickoff = instant(e.get("date"))
+        if kickoff is None:
+            continue
+        if status == "upcoming":
+            if not ref < kickoff <= end:
+                continue
+        elif not ref - timedelta(hours=4) <= kickoff <= ref + timedelta(minutes=5):
+            continue
+        item = dict(id=eid, code=e["code"], status=status, kick=int(kickoff.timestamp()*1000))
+        if eid in rows and rows[eid] != item:
+            conflicts.add(eid)
+        rows[eid] = item
+    fixtures = sorted((v for k,v in rows.items() if k not in conflicts),
+                      key=lambda v:(v["kick"], v["id"]))
+    return dict(schema=1, demo=bool(demo), generated_at=generated.astimezone(timezone.utc).isoformat(),
+                source_synced_at=source.astimezone(timezone.utc).isoformat() if source else None,
+                count=len(fixtures), fixtures=fixtures)
+
+
 def build(s,config,dest,demo=False,cache_dir=None):
     dest=Path(dest);dest.mkdir(exist_ok=True,parents=True)
     for sub in ("dates","matches"):
@@ -652,7 +686,10 @@ def build(s,config,dest,demo=False,cache_dir=None):
     (dest/".nojekyll").touch()
     active_codes={row[0] for row in config["leagues"]}
     events=[e for e in s["matches"].values() if e.get("code") in active_codes and e.get("season") and day(e.get("date"))]
-    today=now().astimezone(TZ).date().isoformat()
+    generated=now()
+    feed=fixture_feed(events,s.get("synced"),generated,demo)
+    (dest/"fixtures.json").write_text(json.dumps(feed,separators=(",",":")),encoding="utf-8")
+    today=generated.astimezone(TZ).date().isoformat()
     by_day, by_team = defaultdict(list), defaultdict(list)
     for e in events:
         by_day[day(e["date"])].append(e)
