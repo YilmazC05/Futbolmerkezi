@@ -104,13 +104,13 @@ class API:
     def get(self, path, **params):
         url = urllib.parse.urljoin(BASE, path)
         if urllib.parse.urlparse(url).hostname != "sports.bzzoiro.com" or not url.startswith(BASE):
-            raise APIError("GÃ¼venli olmayan API adresi")
+            raise APIError("G\xfcvenli olmayan API adresi")
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
         category = 'live' if path == 'events/live/' else self.meter.category
         for tries in range(3):
             if self.used >= self.run_budget or self.state["quota"]["used"] >= self.daily_budget:
-                raise StopBudget("Ä°stek bÃ¼tÃ§esi doldu; ilerleme sonraki Ã§alÄ±ÅtÄ±rmada sÃ¼rer.")
+                raise StopBudget("\u0130stek b\xfct\xe7esi doldu; ilerleme sonraki \xe7al\u0131\u015ft\u0131rmada s\xfcrer.")
             time.sleep(max(0, .12-(time.monotonic()-self.last)))
             self.used += 1
             self.meter.attempt(category, tries)
@@ -127,9 +127,9 @@ class API:
                 self.meter.headers(e, self.used)
                 self.meter.counts['http_error_'+str(e.code)] += 1
                 if e.code == 401:
-                    raise APIError("401: BZZOIRO_TOKEN geÃ§ersiz veya eksik.")
+                    raise APIError("401: BZZOIRO_TOKEN ge\xe7ersiz veya eksik.")
                 if e.code == 429:
-                    raise StopBudget("BSD 429: kota/hÄ±z sÄ±nÄ±rÄ±; sonraki Ã§alÄ±ÅtÄ±rmayÄ± bekleyin.")
+                    raise StopBudget("BSD 429: kota/h\u0131z s\u0131n\u0131r\u0131; sonraki \xe7al\u0131\u015ft\u0131rmay\u0131 bekleyin.")
                 if e.code in (403, 402, 404):
                     return None
                 if e.code >= 500 and tries < 2:
@@ -139,7 +139,7 @@ class API:
                 self.meter.counts['transport_or_json_errors'] += 1
                 if tries < 2:
                     time.sleep(2**tries); continue
-                raise APIError(f"BaÄlantÄ± hatasÄ±: {urllib.parse.urlparse(url).path}")
+                raise APIError(f"Ba\u011flant\u0131 hatas\u0131: {urllib.parse.urlparse(url).path}")
     def pages(self, path, **params):
         if path != "odds/":
             yield from self._pages(path, **params)
@@ -179,7 +179,7 @@ class API:
             if isinstance(result, list):
                 yield from page_rows(result); return
             if "results" not in result:
-                raise APIError(f"Beklenmeyen liste ÅemasÄ±: {path}")
+                raise APIError(f"Beklenmeyen liste \u015femas\u0131: {path}")
             yield from page_rows(result["results"])
             nxt = result.get("next")
             if not nxt: return
