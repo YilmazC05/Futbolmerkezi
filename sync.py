@@ -424,6 +424,8 @@ def main():
             state["errors"].append(str(ex)); print(ex)
         finally:
             print(f"Bu \u00e7al\u0131\u015ft\u0131rma: {api.used} istek; bug\u00fcnk\u00fc yerel saya\u00e7: {state.get('quota',{}).get('used',0)}.")
+            if hasattr(api, "meter"):
+                api.meter.report(api.used, state.get("quota", {}))
             print("1X2 (raw flags)", dict(api.raw_flags))
             print(f"collect {perf_counter()-started:.2f}s")
             started = perf_counter()
