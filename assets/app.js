@@ -3,17 +3,35 @@
   const stateButtons=[...document.querySelectorAll(".filters [data-state]")];
   const search=document.getElementById("search"), empty=document.getElementById("empty");
   let league="all", status="all";
+  function carryVisible(row,now){
+    if(row.dataset.carry!=="1")return true;
+    const age=now-Number(row.dataset.kick);
+    return row.dataset.state==="live"&&age>=0&&age<=14400000;
+  }
   function filter(){
-    let count=0;
+    let count=0,total=0;
+    const counts=new Map(),now=Date.now();
     for(const group of document.querySelectorAll("[data-group]")){
-      let visible=0;
+      let visible=0,actual=0;
       for(const row of group.querySelectorAll(".match-row")){
+        if(!carryVisible(row,now)){row.hidden=true;continue;}
+        actual++;
         const pass=(league==="all"||group.dataset.group===league)&&(status==="all"||row.dataset.state===status)&&(!search||row.dataset.search.toLocaleLowerCase("tr").includes(search.value.toLocaleLowerCase("tr")));
         row.hidden=!pass; if(pass){visible++;count++;}
       }
+      total+=actual;
+      counts.set(group.dataset.group,actual);
+      const n=group.querySelector("h2 small");
+      if(n)n.textContent=actual+" ma\u00e7";
       group.hidden=visible===0;
     }
     if(empty)empty.hidden=count!==0;
+    const desc=document.querySelector(".board-header p");
+    if(desc)desc.textContent=desc.textContent.replace(/\d+ kar\u015f\u0131la\u015fma/,total+" kar\u015f\u0131la\u015fma");
+    for(const b of leagueButtons){
+      const n=b.querySelector("b");
+      if(n)n.textContent=b.dataset.league==="all"?total:counts.get(b.dataset.league)||0;
+    }
   }
   for(const b of leagueButtons)b.addEventListener("click",()=>{league=b.dataset.league;leagueButtons.forEach(x=>x.classList.toggle("active",x===b));filter();});
   for(const b of stateButtons)b.addEventListener("click",()=>{status=b.dataset.state;stateButtons.forEach(x=>x.classList.toggle("active",x===b));filter();});
@@ -36,6 +54,7 @@
   style.textContent=`
     .topbar .source{display:block;color:#c6e6e5;font-size:12px}
     @media(max-width:760px){.topbar .source{margin:0;padding:2px 0}}
+    .match-row[hidden],.league-group[hidden]{display:none!important}
     .match-row .dual-picks{gap:2px;min-width:0}
     .match-row .pick-line{display:flex;flex-wrap:wrap;align-items:center;gap:1px 4px;padding:2px 3px;min-width:0}
     .match-row .pick-line .pick-label{font-size:10px}
@@ -234,6 +253,9 @@
       }
     }
     function display(now,failed){
+      for(const x of targets.values()){
+        if(x.row?.dataset.carry==="1"&&!x.at&&x.row.dataset.state==="live")x.label.textContent="Teyit bekliyor";
+      }
       for(const x of targets.values()){
         if(x.item?.phase==="LIVE"||x.row?.dataset.state==="live"||(x.row?.dataset.state==="upcoming"&&Number(x.row.dataset.kick)<=now))odds(x,x.item,now);
         if(x.label&&!x.done&&x.at&&now-x.at>480000)x.label.textContent="Teyit bekliyor";
