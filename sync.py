@@ -67,6 +67,46 @@ def odds_ttl(e, delta):
     return 12 if e["status"] == "upcoming" else 720
 
 
+def google_pre(s,e,at):
+    from odds_snapshot import COMPARED, price
+    from datetime import datetime, timezone
+    import math
+    if e.get("status")!="upcoming":return False
+    kick=instant(e.get("date"))
+    if not kick or not at<kick<=at+timedelta(minutes=30):return False
+    eid=e["id"]
+    ms=round(kick.timestamp()*1000)
+    records=s.get("google_pre_v1") or {}
+    if not isinstance(records,dict):return False
+    for n in range(1,7):
+        item=records.get(f"{eid}:{ms}:{n}")
+        if not isinstance(item,dict) or item.get("source")!="google_consensus":continue
+        if item.get("id")!=eid or item.get("kick")!=ms or item.get("slot")!=n:continue
+        if item.get("kind")!="last_observed_pre_match":continue
+        t=item.get("observed")
+        if type(t)!=int or not 0<ms-t<=300000*n or not 0<=at.timestamp()*1000-t<=300000:continue
+        prices=item.get("prices")
+        if not isinstance(prices,dict) or set(prices)!=set("HDAOUYN"):continue
+        if not all(type(x) in (float,int) and math.isfinite(x) and price(x) for x in prices.values()):continue
+        seen=datetime.fromtimestamp(t/1000,timezone.utc)
+        rows=[]
+        for label,outcome in zip("HDAOUYN",("HOME","DRAW","AWAY","OVER","UNDER","YES","NO")):
+            market="1x2" if label in "HDA" else "over_under" if label in "OU" else "btts"
+            rows.append(dict(bookmaker_slug="consensus",market=market,period="FT",
+                line=2.5 if label in "OU" else None,outcome=outcome,decimal_odds=prices[label],
+                scope="pre-match",is_live=False))
+        saved=s.get("odds",{}).get(eid,{})
+        separate={key:r for key,r in saved.items() if key.startswith("google_pre|"+str(ms)+"|")}
+        stage={key.split("|",2)[2]:dict(r) for key,r in separate.items()}
+        update_odds(stage,rows,seen.isoformat(),e,requested_nonlive=True)
+        if not COMPARED.issubset(snapshot(stage,kick,at)):continue
+        dest=s.setdefault("odds",{}).setdefault(eid,{})
+        for key,row in stage.items():
+            row["fm_source"]="google_consensus"
+            dest[f"google_pre|{ms}|{key}"]=row
+        return True
+    return False
+
 def fetch_odds(s, api, e, ttl, retry=False):
     eid = e["id"]
     kick = instant(e["date"])
@@ -94,6 +134,15 @@ def fetch_odds(s, api, e, ttl, retry=False):
             return
         ok = True
     else:
+        if due(s,key,ttl) and google_pre(s,e,now()):
+            print("FM_GOOGLE_SKIP",eid)
+            store=s["odds"][eid]
+            p=s["picks"].get(eid)
+            check=now()
+            if p and p.get("kind")=="observed" and check<kick:
+                q=snapshot(store,kick,check).get("FT|1x2||"+p["pick"])
+                if q:p.update(observed_price=q["price"],price_observed_at=q["at"])
+            return
         ok, rows = attempt(s,key,read,ttl)
     if not ok or not rows:
         return
