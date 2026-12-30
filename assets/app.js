@@ -31,7 +31,7 @@
     }
   }
 
-  // Liste gÃ¶rÃ¼nÃ¼mÃ¼. AyrÄ±ntÄ± sayfasÄ±ndaki model aÃ§Ä±klamalarÄ±nÄ± koru.
+  // Liste g\u00f6r\u00fcn\u00fcm\u00fc. Ayr\u0131nt\u0131 sayfas\u0131ndaki model a\u00e7\u0131klamalar\u0131n\u0131 koru.
   const style=document.createElement("style");
   style.textContent=`
     .topbar .source{display:block;color:#c6e6e5;font-size:12px}
@@ -56,12 +56,12 @@
     label.textContent=line.classList.contains("primary")?"Ana":line.classList.contains("hybrid")?"HYB*":"DC";
     badge.title=desc;
     badge.setAttribute("aria-label",desc);
-    if(!badge.querySelector(".pick-status") && badge.classList.contains("unknown"))badge.textContent="â";
+    if(!badge.querySelector(".pick-status") && badge.classList.contains("unknown"))badge.textContent="\u2014";
   }
   if(picker){
     const notes=document.createElement("small");
     notes.style.cssText="display:block;margin:5px 0;color:#476168;font-size:11px";
-    notes.textContent="DC DixonâColes Â· HYB* Deneysel Â· â DoÄrulanmÄ±Å seÃ§im yok";
+    notes.textContent="DC Dixon\u2013Coles \u00b7 HYB* Deneysel \u00b7 \u2014 Do\u011frulanm\u0131\u015f se\u00e7im yok";
     picker.parentElement.after(notes);
     const dates=new Map([...picker.options].map(o=>[o.text.trim(),o.value]));
     if(dates.size>14){
@@ -71,11 +71,11 @@
         const keys=[...dates.keys()].sort();
         input.min=keys[0]; input.max=keys.at(-1);
         input.value=picker.selectedOptions[0].text.trim();
-        input.setAttribute("aria-label","MaÃ§ tarihi");
+        input.setAttribute("aria-label","Ma\u00e7 tarihi");
         input.onchange=()=>{
           const target=dates.get(input.value);
           if(target)location.href=target;
-          else {input.value=picker.selectedOptions[0].text.trim();notes.textContent="Bu tarihte kayÄ±t yok. Oklarla kayÄ±tlÄ± gÃ¼nlere geÃ§ebilirsiniz.";}
+          else {input.value=picker.selectedOptions[0].text.trim();notes.textContent="Bu tarihte kay\u0131t yok. Oklarla kay\u0131tl\u0131 g\u00fcnlere ge\u00e7ebilirsiniz.";}
         };
         picker.style.display="none";picker.after(input);
       }
@@ -95,7 +95,7 @@
       filter();
     }
   }catch{}
-  // Sadece yayÄ±mlanan sayfayÄ± kontrol et. BSD isteÄi oluÅturmaz.
+  // Sadece yay\u0131mlanan sayfay\u0131 kontrol et. BSD iste\u011fi olu\u015fturmaz.
   const period=180000;
   let last=Date.now(),busy=false;
   const ready=()=>!document.hidden&&!document.activeElement?.matches("input,select,textarea");
