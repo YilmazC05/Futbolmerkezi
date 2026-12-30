@@ -1,31 +1,75 @@
-name: FM14 - Sifreli arsivi indir
+name: Futbol Merkezi V2 · veri ve yayın
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'render.py'
+      - 'ui_tr.py'
+      - 'assets/**'
+      - 'config.json'
   workflow_dispatch:
+    inputs:
+      render_only:
+        description: "Sadece siteyi yayımla (mevcut arşiv, sıfır futbol API isteği)"
+        type: boolean
+        default: false
+      bootstrap:
+        description: "İlk kurulum: daha yüksek tek çalıştırma kotası"
+        type: boolean
+        default: false
+      history:
+        description: "2024/25 ve 2025/26 fikstür/sonuç arşivini toplamayı dene"
+        type: boolean
+        default: false
+      recovery_id:
+        description: "Yalnızca kurtarma uyarısında gösterilen yedek numarası. Normalde boş bırakın."
+        type: string
+        required: false
+  schedule:
+    - cron: '7,37 * * * *'
 permissions:
   contents: read
+  pages: write
+  id-token: write
+  actions: read
+concurrency:
+  group: football-centre-data-pages
+  cancel-in-progress: false
+
 jobs:
-  export:
+  build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
+    env:
+      FM_RENDER_ONLY: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.render_only)) && 'yes' || 'no' }}
     steps:
-      - name: Son FM4 onbellegini oku
+      - name: Birbiriyle uyumsuz seçenekleri durdur
+        if: env.FM_RENDER_ONLY == 'yes' && (inputs.bootstrap || inputs.history || inputs.recovery_id)
+        run: |
+          echo "::error::Sadece yayın için kurulum ve geçmiş kapalı olmalı, kurtarma numarası boş kalmalı."
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Şifreli durum kaydını geri yükle
         uses: actions/cache/restore@v4
         with:
           path: .cache-data/state.enc
-          key: fm14-export-${{ github.run_id }}-${{ github.run_attempt }}
+          key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: football-state-v2-
-          fail-on-cache-miss: true
-      - name: FM4 dogrula ve yalniz sifreli kopyayi hazirla
-        shell: bash
+      - name: Arşivi doğrula ve gerekirse yedeği bul
         env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PASS: ${{ secrets.BSD_API_TOKEN }}
           STATE_PASS: ${{ secrets.STATE_KEY }}
+          RECOVERY_ID: ${{ inputs.recovery_id }}
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir export
-          cat > export/recover.py <<'PYRECOVER'
-          """FM4 local recovery. Python 3.11+ and OpenSSL 3. Trusted copy only."""
-          import argparse, getpass
+          cat > "$RUNNER_TEMP/archive_guard.py" <<'PYGUARD'
+          # Futbol Merkezi V2 - archive protection
           import datetime as dt
           import gzip, hashlib, hmac, io, json, os, subprocess, sys, zipfile
           from pathlib import Path
@@ -49,12 +93,12 @@ jobs:
               if not when.tzinfo: raise ValueError("timestamp")
               return obj
 
-          def crypt(data, decrypt=False, slot="STATE_PASS"):
+          def crypt(data, decrypt=False, slot="CACHE_PASS"):
               args=["openssl","enc","-aes-256-cbc","-pbkdf2","-iter","200000","-pass","env:"+slot]
               args += ["-d"] if decrypt else ["-salt"]
               return subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
 
-          def tag(body, slot="STATE_PASS"):
+          def tag(body, slot="CACHE_PASS"):
               key=hashlib.pbkdf2_hmac("sha256",os.environ[slot].encode(),b"FM-state-auth-"+body[:16],200000)
               return hmac.digest(key,(b"FM4:" if slot=="STATE_PASS" else b"")+body,"sha256")
 
@@ -65,64 +109,289 @@ jobs:
                   if not os.getenv("STATE_PASS") or not hmac.compare_digest(data[4:36],tag(body,"STATE_PASS")):
                       raise ValueError("FM4 authentication")
                   raw=gzip.decompress(crypt(body,True,"STATE_PASS"))
-              else: raise ValueError("FM4 only")
+              elif data.startswith(magic):
+                  body=data[36:]
+                  if not hmac.compare_digest(data[4:36],tag(body)): raise ValueError("tag")
+                  raw=gzip.decompress(crypt(body,True))
+              elif data.startswith(b"Salted__"):
+                  raw=crypt(data,True)
+              else: raise ValueError("format")
               return raw,check(raw)
 
-          def main():
-              parser=argparse.ArgumentParser()
-              parser.add_argument("source",nargs="?",default="state.enc")
-              parser.add_argument("--output",help="New private JSON file; never overwrite")
-              parser.add_argument("--export",action="store_true")
-              args=parser.parse_args()
-              packet=Path(args.source).read_bytes()
-              if not packet.startswith(b"FM4:"):sys.exit("FM4 required")
-              if not args.export:
-                  if not sys.stdin.isatty():sys.exit("Use an interactive terminal")
-                  os.environ["STATE_PASS"]=getpass.getpass("STATE_KEY: ")
-              elif args.output:sys.exit("No plaintext export in Actions")
-              try:
-                  raw,data=decode(packet)
-              except Exception:
-                  sys.exit("FM4 verification failed. Check key, file and OpenSSL.")
-              finally:
-                  os.environ.pop("STATE_PASS",None)
-              summary=dict(format="FM4",synced=data["synced"],sha256=hashlib.sha256(packet).hexdigest(),
-                  bytes=len(packet),records={k:len(data.get(k,{})) for k in
-                  ("matches","forecast_archive","hyb_archive","official_calls","odds","google_pre_v1")})
-              if args.export:
-                  dest=Path("export")
-                  dest.mkdir(exist_ok=True)
-                  (dest/"state.enc").write_bytes(packet)
-                  if (dest/"state.enc").read_bytes()!=packet:sys.exit("Copy failed")
-                  (dest/"manifest.json").write_text(json.dumps(summary,indent=2))
-              if args.output:
-                  fd=os.open(args.output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-                  with os.fdopen(fd,"wb") as f:f.write(raw)
-              print(json.dumps(summary,ensure_ascii=True))
+          def gh(path):
+              return subprocess.run(["gh","api","repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path],
+                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120,check=True).stdout
 
-          if __name__=="__main__":main()
-          PYRECOVER
-          python3 export/recover.py .cache-data/state.enc --export
-          cat > export/OKU.txt <<'END'
-          Bu klasoru GitHub disinda ozel bir yerde saklayin.
-          STATE_KEY ayri tutulmali. Anahtari kimseyle paylasmayin.
-          Kod ve tetikleyiciler bu yedekte yoktur. manifest.json veri saatini gosterir.
-          Kurtarma icin Python 3.11+ ve OpenSSL 3 gerekir.
-          Sadece guvendiginiz recover.py kopyasini kullanin.
-          Bu klasorde terminal acin. Dogrulama: python3 recover.py
-          Kurtarma: python3 recover.py --output state-local.json
-          Anahtari sadece yerel gizli istemde girin. JSON sifresizdir, yuklemeyin.
-          Bu islem siteyi veya GitHub onbellegini degistirmez.
-          END
-      - name: Indirilebilir FM4 paketi
+          def candidates():
+              hits=json.loads(gh("actions/artifacts?name=encrypted-state-backup&per_page=100"))["artifacts"]
+              for a in sorted(hits,key=lambda x:x["created_at"],reverse=True):
+                  w=a.get("workflow_run") or {}
+                  if (a["expired"] or a["name"]!="encrypted-state-backup" or w.get("head_branch")!="main"
+                      or str(w.get("repository_id"))!=os.environ["GITHUB_REPOSITORY_ID"]
+                      or w.get("head_repository_id")!=w.get("repository_id")): continue
+                  yield a
+
+          def download(a):
+              w=json.loads(gh("actions/runs/"+str(int(a["workflow_run"]["id"]))))
+              if w["path"]!=".github/workflows/update.yml" or w["event"] not in ("schedule","workflow_dispatch"):
+                  raise ValueError("source")
+              data=gh("actions/artifacts/"+str(int(a["id"]))+"/zip")
+              if a.get("digest") and a["digest"]!="sha256:"+hashlib.sha256(data).hexdigest():
+                  raise ValueError("digest")
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  data=z.read("state.enc")
+                  if cache.exists() and cache.read_bytes()[:4]==b"FM4:" and not data.startswith(b"FM4:"):
+                      raise ValueError("no downgrade")
+                  return decode(data)
+
+          def restore():
+              state.parent.mkdir(exist_ok=True)
+              try:
+                  packet=cache.read_bytes()
+                  raw,obj=decode(packet)
+                  print("Arşiv biçimi:", "FM4" if packet.startswith(b"FM4:") else "eski")
+                  print("Önbellek doğrulandı.")
+              except Exception:
+                  print("::warning::Önbellek yok veya geçersiz. Yedekler kontrol ediliyor.")
+                  for a in candidates():
+                      try: raw,obj=download(a)
+                      except Exception:
+                          print("::warning::Yedek doğrulanamadı:",a["id"])
+                          continue
+                      print("Sağlam yedek",a["id"],"UTC",a["created_at"],"maç",len(obj["matches"]))
+                      if str(a["id"])!=os.getenv("RECOVERY_ID","").strip():
+                          sys.exit("::error::Yayın durdu. Daha yeni kayıtlar eksik olabilir. Geri dönüş için Run workflow ekranına bu yedek numarasını girin: "+str(a["id"]))
+                      print("::warning::Onaylanan yedek geri yükleniyor.")
+                      break
+                  else: sys.exit("::error::Sağlam yedek bulunamadı. Mevcut yayına dokunulmadı.")
+              baseline.write_bytes(raw)
+              state.write_bytes(raw)
+              print("Başlangıç kayıtları", {k:len(obj[k]) for k in minimum})
+
+          def save():
+              sys.path.insert(0, os.getcwd())
+              from forecast_archive import protect, instant
+              before=check(baseline.read_bytes())
+              raw=state.read_bytes()
+              after=check(raw)
+              protect(before,after)
+              for k,v in before.get("google_pre_v1",{}).items():
+                  if after.get("google_pre_v1",{}).get(k)!=v: sys.exit("::error::Google archive regression")
+              print("Tahmin arşivi",len(after.get("forecast_archive",{})))
+              for k in (*minimum,"odds","details"):
+                  if before[k].keys()-after[k].keys():
+                      sys.exit("::error::Kayıt eksildi. Yayın durdu: "+k)
+              cutoff=dt.datetime.fromisoformat(before["synced"])
+              for k in ("own_picks","official_calls","picks"):
+                  for eid,p in before[k].items():
+                      e=before["matches"].get(eid)
+                      kick=instant(e.get("date")) if e else None
+                      if p.get("kind")=="observed" and e and (e["status"] in ("finished","live") or (kick and kick<=cutoff)):
+                          if k=="own_picks" and p!=after[k][eid] and e.get("date")!=after["matches"][eid].get("date"):
+                              versions=after["forecast_archive"][eid]["previous"]
+                              if any(p==v.get("latest") or p==v.get("legacy") for v in versions):continue
+                          if p!=after[k][eid]:
+                              sys.exit("::error::Kilitli tahmin değişti: "+k+" "+eid)
+              modern=bool(os.getenv("STATE_PASS"))
+              slot="STATE_PASS" if modern else "CACHE_PASS"
+              body=crypt(gzip.compress(raw,compresslevel=5),slot=slot)
+              packet=(b"FM4:" if modern else magic)+tag(body,slot)+body
+              migrated=modern and (not cache.exists() or cache.read_bytes()[:4]!=b"FM4:")
+              if decode(packet)[0]!=raw: raise ValueError("round trip")
+              cache.parent.mkdir(exist_ok=True)
+              tmp=cache.with_suffix(".tmp")
+              tmp.write_bytes(packet)
+              if tmp.read_bytes()!=packet: raise ValueError("disk verification")
+              tmp.replace(cache)
+              print("Doğrulanan biçim:", "FM4" if modern else "FM3")
+              print("Doğrulanan şifreli arşiv (bayt)",len(packet))
+              today=dt.datetime.now(dt.timezone.utc).date().isoformat()
+              need=migrated or os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
+              if not need:
+                  try: need=not any(a["created_at"][:10]==today for a in candidates())
+                  except Exception: need=True
+              with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+                  print("backup="+str(need).lower(),file=out)
+          if __name__=="__main__":
+              key=os.getenv("STATE_PASS","")
+              if key and (not key.isascii() or not key.isprintable() or len(key)<32 or len(key)>128 or key.strip()!=key or key==os.getenv("CACHE_PASS")):
+                  sys.exit("::error::Bağımsız, 32-128 karakterli STATE_KEY gerekli.")
+              if not os.getenv("CACHE_PASS") and not key:sys.exit("::error::Şifre anahtarı yok.")
+              {"restore":restore,"save":save}[sys.argv[1]]()
+          PYGUARD
+          python "$RUNNER_TEMP/archive_guard.py" restore
+      - name: Testler
+        run: python -m unittest discover -s test -v
+      - name: Public page cache week
+        id: page_week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Public finished match HTML only
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .cache-data/public-pages
+          key: fm-html-v1-${{ hashFiles('*.py', 'config.json', 'assets/**') }}-${{ steps.page_week.outputs.week }}
+          restore-keys: |
+            fm-html-v1-${{ hashFiles('*.py', 'config.json', 'assets/**') }}-
+      - name: Arşivden yayın oluştur (futbol API isteği yok)
+        if: env.FM_RENDER_ONLY == 'yes'
+        env:
+          FM_RENDER_CACHE: .cache-data/public-pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s .state/state.json
+          cmp -s .state/before.json .state/state.json
+          python -u sync.py --render-only
+          cmp -s .state/before.json .state/state.json
+          test -s site/second.html
+          echo "Sadece yayın tamamlandı. Arşiv ve veri zamanı korundu."
+      - name: Google pre-match import (read only)
+        if: env.FM_RENDER_ONLY == 'no'
+        env:
+          FM_BRIDGE_URL: ${{ secrets.FM_BRIDGE_URL }}
+          FM_BRIDGE_KEY: ${{ secrets.FM_BRIDGE_KEY }}
+        run: |
+          python - <<'PYBRIDGE'
+          import os,json,re,time,secrets,hmac,hashlib,math,urllib.request,urllib.parse
+          from datetime import datetime
+          from pathlib import Path
+          
+          def pull(url,key):
+              if not re.fullmatch(r'https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec',url):
+                  raise ValueError()
+              if not re.fullmatch(r'[A-Za-z0-9_-]{43,128}',key): raise ValueError()
+              def sign(s): return hmac.new(key.encode(),s.encode(),hashlib.sha256).hexdigest()
+              ts=int(time.time()*1000)
+              nonce=secrets.token_hex(16)
+              ident=f'{ts}:{nonce}'
+              data=dict(ts=ts,nonce=nonce,mac=sign('FM1:read:'+ident))
+              class GoogleOnly(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,req,fp,code,msg,headers,newurl):
+                      u=urllib.parse.urlsplit(newurl)
+                      if u.scheme!='https' or u.netloc!='script.googleusercontent.com' or code not in (302,303):
+                          raise ValueError()
+                      return super().redirect_request(req,fp,code,msg,headers,newurl)
+              request=urllib.request.Request(url,json.dumps(data).encode(),{'Content-Type':'application/json'})
+              with urllib.request.build_opener(GoogleOnly()).open(request,timeout=20) as response:
+                  packet=json.loads(response.read(1500000))
+              body=packet['body']
+              if not hmac.compare_digest(sign('FM1:result:'+ident+':'+body),packet['mac']): raise ValueError()
+              return json.loads(body)
+          
+          def merge(state,payload,now):
+              old=state.get('google_pre_v1',{})
+              added={}
+              stats=dict(new=0,duplicate=0,conflict=0,rejected=0,restored=len(old))
+              for m in payload['records']:
+                  eid=m['id']
+                  kick=m['kick']
+                  event=state['matches'].get(eid)
+                  if not event or type(kick)!=int or not re.fullmatch('[0-9]+',eid):
+                      stats['rejected']+=1
+                      continue
+                  dt=datetime.fromisoformat(event['date'].replace('Z','+00:00'))
+                  if not dt.tzinfo or round(dt.timestamp()*1000)!=kick:
+                      stats['rejected']+=1
+                      continue
+                  for n,v in m['slots'].items():
+                      p=v['prices']
+                      observed=v['observed']
+                      if not (n in list('123456') and type(observed)==int and observed<=now and
+                              0<kick-observed<=1800000 and kick-observed<=int(n)*300000 and
+                              type(v['pages'])==int and v['pages']>0 and v['kind']=='last_observed_pre_match' and
+                              isinstance(p,dict) and p and set(p)<=set('HDAOUYN') and
+                              all(not set(p).intersection(g) or set(g)<=set(p) for g in ('HDA','OU','YN')) and
+                              all(type(x) in (int,float) and math.isfinite(x) and x>1 for x in p.values())):
+                          stats['rejected']+=1
+                          continue
+                      k=f'{eid}:{kick}:{n}'
+                      item=dict(id=eid,kick=kick,slot=int(n),observed=observed,prices=dict(p),pages=v['pages'],
+                                kind='last_observed_pre_match',source='google_consensus')
+                      prior=added.get(k,old.get(k))
+                      if prior is not None:
+                          stats['duplicate' if prior==item else 'conflict']+=1
+                      else:
+                          added[k]=item
+                          stats['new']+=1
+              if added: state['google_pre_v1']={**old,**added}
+              return stats
+          
+          def run():
+              url=os.environ.get('FM_BRIDGE_URL')
+              key=os.environ.get('FM_BRIDGE_KEY')
+              if not url and not key:
+                  print('FM_BRIDGE disabled')
+                  return
+              path=Path('.state/state.json')
+              try:
+                  payload=pull(url,key)
+                  state=json.loads(path.read_bytes())
+                  stats=merge(state,payload,int(time.time()*1000))
+                  stats.update(bytes=int(payload['bytes']),malformed=int(payload['malformed']))
+                  if stats['new']:
+                      tmp=path.with_suffix('.bridge')
+                      tmp.write_text(json.dumps(state,ensure_ascii=False,separators=(',',':')))
+                      tmp.replace(path)
+                  print('FM_BRIDGE',json.dumps(stats))
+              except Exception:
+                  print('::warning::FM_BRIDGE import skipped. Google records retained.')
+          if __name__=='__main__': run()
+          PYBRIDGE
+      - name: Verileri güncelle ve HTML üret
+        if: env.FM_RENDER_ONLY == 'no'
+        env:
+          FM_RENDER_CACHE: .cache-data/public-pages
+          BZZOIRO_TOKEN: ${{ secrets.BSD_API_TOKEN }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          HISTORY: ${{ inputs.history }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          [[ "$BOOTSTRAP" == "true" ]] && args+=(--bootstrap)
+          [[ "$HISTORY" == "true" ]] && args+=(--history)
+          test -s .state/state.json
+          python -u sync.py "${args[@]}"
+      - name: Kayıtları karşılaştır ve şifreli kopyayı doğrula
+        id: guard
+        if: env.FM_RENDER_ONLY == 'no'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PASS: ${{ secrets.BSD_API_TOKEN }}
+          STATE_PASS: ${{ secrets.STATE_KEY }}
+        run: python "$RUNNER_TEMP/archive_guard.py" save
+      - name: Günlük ve elle başlatılan şifreli yedek
+        if: env.FM_RENDER_ONLY == 'no' && steps.guard.outputs.backup == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: FM14-offline-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            export/state.enc
-            export/manifest.json
-            export/recover.py
-            export/OKU.txt
+          name: encrypted-state-backup
+          path: .cache-data/state.enc
+          retention-days: 30
           if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
+      - name: Şifreli durumu sakla
+        if: env.FM_RENDER_ONLY == 'no'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache-data/state.enc
+          key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Yayın boyutunu ölç
+        run: |
+          test -s site/index.html
+          du -sb site
+      - name: GitHub Pages yapılandırması
+        uses: actions/configure-pages@v5
+      - name: Site dosyalarını hazırla
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Yayınla
+        id: deployment
+        uses: actions/deploy-pages@v4
