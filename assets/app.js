@@ -131,15 +131,15 @@
         const opts=e.choices.filter(o=>pending(o[3],r));
         if(!opts.length)continue;
         const card=node("section",null,"panel"),head=node("div",null,"section-head"),title=node("h2");
-        const a=node("a",e.home+" "+r.h+" â "+r.a+" "+e.away);
+        const a=node("a",e.home+" "+r.h+" \u2013 "+r.a+" "+e.away);
         a.href="matches/"+id+".html";title.append(a);head.append(title);card.append(head);
-        let msg=(r.m==null?"2. yarÄ±":r.m+"â²")+" Â· "+(validGoal(r.hh)&&validGoal(r.ah)?"Ä°Y "+r.hh+"â"+r.ah:"Devre skoru bekleniyor");
-        if(failed||!r.at||now-r.at>480000)msg+=" Â· Teyit bekliyor";
-        msg+=r.at?" Â· "+time(r.at):" Â· Son yayÄ±n";
+        let msg=(r.m==null?"2. yar\u0131":r.m+"\u2032")+" \u00b7 "+(validGoal(r.hh)&&validGoal(r.ah)?"\u0130Y "+r.hh+"\u2013"+r.ah:"Devre skoru bekleniyor");
+        if(failed||!r.at||now-r.at>480000)msg+=" \u00b7 Teyit bekliyor";
+        msg+=r.at?" \u00b7 "+time(r.at):" \u00b7 Son yay\u0131n";
         card.append(node("p",msg));
-        if(e.reds.length)card.append(node("p",e.reds.join(" Â· ")+" Â· Son yayÄ±n"));
+        if(e.reds.length)card.append(node("p",e.reds.join(" \u00b7 ")+" \u00b7 Son yay\u0131n"));
         const table=node("table"),tr=node("tr");
-        for(const label of ["Beklenen","MaÃ§ Ã¶ncesi","Model"])tr.append(node("th",label));
+        for(const label of ["Beklenen","Ma\u00e7 \u00f6ncesi","Model"])tr.append(node("th",label));
         table.append(tr);
         for(const [prob,name,label] of opts){
           const row=node("tr");
@@ -150,7 +150,7 @@
         list.push([opts[0][0],card]);
       }
       if(list.length)cards.replaceChildren(...list.sort((a,b)=>b[0]-a[0]).map(x=>x[1]));
-      else cards.replaceChildren(node("p",failed?"CanlÄ± skor teyidi bekleniyor.":"Son teyitli skorlarda eÅleÅen maÃ§ yok.","panel"));
+      else cards.replaceChildren(node("p",failed?"Canl\u0131 skor teyidi bekleniyor.":"Son teyitli skorlarda e\u015fle\u015fen ma\u00e7 yok.","panel"));
     }
     function odds(x,item,now){
       const o=item?.odds, g=o?.groups?.HDA, p=o?.prices;
@@ -159,10 +159,10 @@
         &&"HDA".split("").every(k=>Number.isFinite(p?.[k])&&p[k]>1);
       const sum=valid?1/p.H+1/p.D+1/p.A:0;
       const show=sum>=0.995&&sum<=1.35;
-      const tag=show?(g.mode==="explicit"?"CanlÄ±":"Filtreli, canlÄ± iÅareti yok")+" Â· "+time(g.updated):"CanlÄ± oran teyitsiz";
+      const tag=show?(g.mode==="explicit"?"Canl\u0131":"Filtreli, canl\u0131 i\u015fareti yok")+" \u00b7 "+time(g.updated):"Canl\u0131 oran teyitsiz";
       if(x.row){
         x.row.querySelectorAll(".odd").forEach((cell,i)=>{
-          cell.textContent=show?p["HDA"[i]].toFixed(2):"â";cell.title=tag;
+          cell.textContent=show?p["HDA"[i]].toFixed(2):"\u2014";cell.title=tag;
         });
         x.row.querySelector(".fm-price-time")?.remove();
         if(show){
@@ -177,8 +177,8 @@
         dest.querySelector(".fm-live")?.remove();
         if(item?.phase==="LIVE"){
           const box=node("section",null,"panel fm-live");
-          box.append(node("h2","MaÃ§ iÃ§i oranlar"));
-          for(const [key,label] of [["HDA","1 / X / 2"],["OU","2,5 Ãst / Alt"],["YN","KG Var / Yok"]]){
+          box.append(node("h2","Ma\u00e7 i\u00e7i oranlar"));
+          for(const [key,label] of [["HDA","1 / X / 2"],["OU","2,5 \u00dcst / Alt"],["YN","KG Var / Yok"]]){
             const group=o?.groups?.[key];
             if(!group||!["explicit","filtered"].includes(group.mode)||!Number.isSafeInteger(group.updated)||
                group.updated<=item.kick||group.updated>now+60000||now-group.updated>900000||now-item.at>480000)continue;
@@ -186,10 +186,10 @@
             if(!values.every(v=>Number.isFinite(v)&&v>1))continue;
             const total=values.reduce((sum,v)=>sum+1/v,0);
             if(total<0.995||total>1.35)continue;
-            const origin=group.mode==="explicit"?"CanlÄ±":"Filtreli, canlÄ± iÅareti yok";
-            box.append(node("p",label+" Â· "+values.map(v=>v.toFixed(2)).join(" / ")+" Â· "+origin+" Â· "+time(group.updated)));
+            const origin=group.mode==="explicit"?"Canl\u0131":"Filtreli, canl\u0131 i\u015fareti yok";
+            box.append(node("p",label+" \u00b7 "+values.map(v=>v.toFixed(2)).join(" / ")+" \u00b7 "+origin+" \u00b7 "+time(group.updated)));
           }
-          if(box.childElementCount===1)box.append(node("p","GÃ¼ncel oran teyidi bekleniyor."));
+          if(box.childElementCount===1)box.append(node("p","G\u00fcncel oran teyidi bekleniyor."));
           dest.prepend(box);
         }
       }
