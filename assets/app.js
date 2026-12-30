@@ -83,6 +83,88 @@
   }
   const second=document.querySelector('.topbar nav a.active[href$="second.html"]');
   const source=document.querySelector(".topbar .source");
+  // FM15: only public scores, no private credentials in the browser.
+  function liveBoard(){
+    const idOf=href=>/\/matches\/([0-9]+)\.html$/.exec(new URL(href,location.href).pathname)?.[1];
+    const targets=new Map();
+    for(const row of document.querySelectorAll("a.match-row")){
+      if(!["upcoming","live"].includes(row.dataset.state))continue;
+      const id=idOf(row.href);
+      if(id)targets.set(id,{row,score:row.querySelector(".row-score"),label:row.querySelector(".kick")});
+    }
+    if(second)for(const a of document.querySelectorAll('.panel h2 a[href*="matches/"]')){
+      const id=idOf(a.href);
+      if(id)targets.set(id,{a,info:a.closest("section")?.querySelector(".section-head + p")});
+    }
+    const hero=document.querySelector(".hero .scoreline .score"),id=idOf(location.href);
+    if(hero&&id&&!/MS|Ertelendi|\u0130ptal/.test(hero.textContent))targets.set(id,{hero});
+    if(!targets.size)return;
+    const notice=document.createElement("div");
+    notice.style.cssText="padding:6px 10px;text-align:center;font-size:12px;background:#edf7f4;color:#175750";
+    notice.hidden=true;
+    document.querySelector(".topbar").after(notice);
+    let busy=false,next=0,latest=0;
+    const endpoint="https://script.google.com/macros/s/AKfycbyPsCIePBfx9nUFY76g_oVpmZXoH7IBzUQBKAPzFsNtZI8wAGTh7_htQFpqZ3jXeH7-/exec?scores=1";
+    const time=at=>new Date(at).toLocaleTimeString("tr-TR",{timeZone:"Europe/Istanbul",hour:"2-digit",minute:"2-digit"});
+    function apply(item,now){
+      const x=targets.get(item.id);
+      if(!x||!["FT","HT","LIVE"].includes(item.phase)||![item.h,item.a].every(v=>Number.isInteger(v)&&v>=0&&v<100)||
+        !Number.isSafeInteger(item.at)||item.at>now+60000||item.at<(x.at||0)||x.done)return;
+      if(item.phase!=="FT"&&now-item.at>480000)return;
+      const score=item.h+" \u2013 "+item.a;
+      const phase=item.phase==="FT"?"MS":item.phase==="HT"?"Devre":Number.isInteger(item.m)?item.m+"\u2032":"CANLI";
+      x.done=item.phase==="FT";x.at=item.at;
+      if(x.row){
+        x.score.textContent=score;x.label.textContent=phase;
+        x.label.classList.toggle("live",!x.done);
+        x.row.dataset.state=x.done?"finished":"live";
+      }else if(x.hero){
+        const small=document.createElement("small");small.textContent=phase;
+        x.hero.replaceChildren(score,small);
+      }else{
+        x.a.textContent=x.a.textContent.replace(/\d+ \u2013 \d+/,score);
+        if(x.info)x.info.textContent=x.info.textContent.replace(/^[^\u00b7]+/,phase+" ");
+        if(x.done)x.a.closest("section").hidden=true;
+      }
+    }
+    async function refresh(){
+      const now=Date.now();
+      if(busy||document.hidden||now<next)return;
+      busy=true;next=now+120000;
+      const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000);
+      try{
+        const r=await fetch(endpoint,{credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",signal:ctrl.signal});
+        if(!r.ok)throw Error();
+        const data=await r.json();
+        if(data.v!==1||!Array.isArray(data.rows)||!Number.isSafeInteger(data.at)||data.at<latest||data.at>now+60000||now-data.at>480000)throw Error();
+        latest=data.at;
+        for(const item of data.rows)apply(item,now);
+        if(picker)filter();
+        let stale=false,visible=false;
+        for(const x of targets.values()){
+          if(x.done)continue;
+          if(x.at||x.row?.dataset.state==="live"||x.a||x.hero){
+            visible=true;
+            if(!x.at||now-x.at>480000){
+              stale=true;
+              if(x.label)x.label.textContent="Teyit bekliyor";
+            }
+          }
+        }
+        notice.hidden=!visible&&!data.rows.some(x=>targets.has(x.id));
+        notice.style.color=stale?"#993c18":"#175750";
+        notice.textContent=stale?"Baz\u0131 skorlar gecikiyor. Son bilinen skorlar g\u00f6steriliyor.":"Skor kontrol\u00fc "+time(latest)+" \u00b7 Di\u011fer veriler yay\u0131n saatine aittir.";
+        next=Math.max(now+45000,latest+310000);
+      }catch{
+        notice.hidden=false;notice.style.color="#993c18";
+        notice.textContent="Skor verisi gecikiyor. "+(latest?"Son kontrol "+time(latest):"Son yay\u0131n g\u00f6steriliyor.");
+      }finally{clearTimeout(timer);busy=false;}
+    }
+    setInterval(refresh,15000);
+    document.addEventListener("visibilitychange",refresh);
+    refresh();
+  }
+  liveBoard();
   if(!source||(!picker&&!second))return;
   const stateKey="fm-board:"+location.pathname+location.search;
   try{
@@ -119,4 +201,3 @@
   document.addEventListener("visibilitychange",check);
   window.addEventListener("pageshow",check);
 })();
-
