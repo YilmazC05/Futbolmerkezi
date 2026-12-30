@@ -92,13 +92,111 @@
       const id=idOf(row.href);
       if(id)targets.set(id,{row,score:row.querySelector(".row-score"),label:row.querySelector(".kick")});
     }
-    if(second)for(const a of document.querySelectorAll('.panel h2 a[href*="matches/"]')){
-      const id=idOf(a.href);
-      if(id)targets.set(id,{a,info:a.closest("section")?.querySelector(".section-head + p")});
+    const cards=document.getElementById("fm-cards"), candidates=new Map();
+    const validGoal=v=>Number.isInteger(v)&&v>=0&&v<100;
+    const storeKey="FM15:last:v2";
+    const lastScores=new Map();
+    function node(tag,text,cls){
+      const el=document.createElement(tag);
+      if(text!=null)el.textContent=text;
+      if(cls)el.className=cls;
+      return el;
+    }
+    if(second&&cards){
+      for(const e of JSON.parse(document.getElementById("fm-follow").textContent)){
+        candidates.set(e.id,e);
+        const x={e};targets.set(e.id,x);
+        if(e.initial)x.item={h:e.hs,a:e.as,hh:e.hh,ah:e.ah,m:e.minute,halfNo:2,phase:"LIVE",at:0};
+      }
+    }
+    function pending(key,r){
+      const [period,market,line,out]=key.split("|");
+      let h=r.h,a=r.a;
+      if(period==="SH"){
+        if(!validGoal(r.hh)||!validGoal(r.ah)||r.hh>h||r.ah>a)return false;
+        h-=r.hh;a-=r.ah;
+      }
+      if(market==="ou")return h+a<=Number(line);
+      if(market==="teamh")return h<=Number(line);
+      if(market==="teama")return a<=Number(line);
+      if(market==="btts")return !h||!a;
+      return (market==="1x2"||market==="dc")&&!out.includes(h>a?"H":a>h?"A":"D");
+    }
+    function redraw(now,failed=false){
+      if(!cards)return;
+      const list=[];
+      for(const [id,e] of candidates){
+        const r=targets.get(id).item;
+        if(!r||r.phase!=="LIVE"||r.halfNo!==2||now-e.kick>14400000)continue;
+        const opts=e.choices.filter(o=>pending(o[3],r));
+        if(!opts.length)continue;
+        const card=node("section",null,"panel"),head=node("div",null,"section-head"),title=node("h2");
+        const a=node("a",e.home+" "+r.h+" \u2013 "+r.a+" "+e.away);
+        a.href="matches/"+id+".html";title.append(a);head.append(title);card.append(head);
+        let msg=(r.m==null?"2. yar\u0131":r.m+"\u2032")+" \u00b7 "+(validGoal(r.hh)&&validGoal(r.ah)?"\u0130Y "+r.hh+"\u2013"+r.ah:"Devre skoru bekleniyor");
+        if(failed||!r.at||now-r.at>480000)msg+=" \u00b7 Teyit bekliyor";
+        msg+=r.at?" \u00b7 "+time(r.at):" \u00b7 Son yay\u0131n";
+        card.append(node("p",msg));
+        if(e.reds.length)card.append(node("p",e.reds.join(" \u00b7 ")+" \u00b7 Son yay\u0131n"));
+        const table=node("table"),tr=node("tr");
+        for(const label of ["Beklenen","Ma\u00e7 \u00f6ncesi","Model"])tr.append(node("th",label));
+        table.append(tr);
+        for(const [prob,name,label] of opts){
+          const row=node("tr");
+          for(const v of [label,"%"+prob.toFixed(2),name])row.append(node("td",v));
+          table.append(row);
+        }
+        const wrap=node("div");wrap.style.overflowX="auto";wrap.append(table);card.append(wrap);
+        list.push([opts[0][0],card]);
+      }
+      if(list.length)cards.replaceChildren(...list.sort((a,b)=>b[0]-a[0]).map(x=>x[1]));
+      else cards.replaceChildren(node("p",failed?"Canl\u0131 skor teyidi bekleniyor.":"Son teyitli skorlarda e\u015fle\u015fen ma\u00e7 yok.","panel"));
+    }
+    function odds(x,item,now){
+      const o=item?.odds, g=o?.groups?.HDA, p=o?.prices;
+      const valid=item?.phase==="LIVE"&&now-item.at<=480000&&g&&["explicit","filtered"].includes(g.mode)
+        &&Number.isSafeInteger(g.updated)&&g.updated>item.kick&&g.updated<=now+60000&&now-g.updated<=900000
+        &&"HDA".split("").every(k=>Number.isFinite(p?.[k])&&p[k]>1);
+      const sum=valid?1/p.H+1/p.D+1/p.A:0;
+      const show=sum>=0.995&&sum<=1.35;
+      const tag=show?(g.mode==="explicit"?"Canl\u0131":"Filtreli, canl\u0131 i\u015fareti yok")+" \u00b7 "+time(g.updated):"Canl\u0131 oran teyitsiz";
+      if(x.row){
+        x.row.querySelectorAll(".odd").forEach((cell,i)=>{
+          cell.textContent=show?p["HDA"[i]].toFixed(2):"\u2014";cell.title=tag;
+        });
+        x.row.querySelector(".fm-price-time")?.remove();
+        if(show){
+          const stamp=node("small",tag,"fm-price-time");
+          stamp.style.gridColumn="1 / -1";
+          x.row.querySelector(".fixture").append(stamp);
+        }
+      }
+      if(x.hero){
+        const dest=document.getElementById("odds");
+        if(!dest)return;
+        dest.querySelector(".fm-live")?.remove();
+        if(item?.phase==="LIVE"){
+          const box=node("section",null,"panel fm-live");
+          box.append(node("h2","Ma\u00e7 i\u00e7i oranlar"));
+          for(const [key,label] of [["HDA","1 / X / 2"],["OU","2,5 \u00dcst / Alt"],["YN","KG Var / Yok"]]){
+            const group=o?.groups?.[key];
+            if(!group||!["explicit","filtered"].includes(group.mode)||!Number.isSafeInteger(group.updated)||
+               group.updated<=item.kick||group.updated>now+60000||now-group.updated>900000||now-item.at>480000)continue;
+            const values=[...key].map(k=>p?.[k]);
+            if(!values.every(v=>Number.isFinite(v)&&v>1))continue;
+            const total=values.reduce((sum,v)=>sum+1/v,0);
+            if(total<0.995||total>1.35)continue;
+            const origin=group.mode==="explicit"?"Canl\u0131":"Filtreli, canl\u0131 i\u015fareti yok";
+            box.append(node("p",label+" \u00b7 "+values.map(v=>v.toFixed(2)).join(" / ")+" \u00b7 "+origin+" \u00b7 "+time(group.updated)));
+          }
+          if(box.childElementCount===1)box.append(node("p","G\u00fcncel oran teyidi bekleniyor."));
+          dest.prepend(box);
+        }
+      }
     }
     const hero=document.querySelector(".hero .scoreline .score"),id=idOf(location.href);
     if(hero&&id&&!/MS|Ertelendi|\u0130ptal/.test(hero.textContent))targets.set(id,{hero});
-    if(!targets.size)return;
+    if(!targets.size&&!cards)return;
     const notice=document.createElement("div");
     notice.style.cssText="padding:6px 10px;text-align:center;font-size:12px;background:#edf7f4;color:#175750";
     notice.hidden=true;
@@ -110,10 +208,22 @@
       const x=targets.get(item.id);
       if(!x||!["FT","HT","LIVE"].includes(item.phase)||![item.h,item.a].every(v=>Number.isInteger(v)&&v>=0&&v<100)||
         !Number.isSafeInteger(item.at)||item.at>now+60000||item.at<(x.at||0)||x.done)return;
-      if(item.phase!=="FT"&&now-item.at>480000)return;
+      if(!Number.isSafeInteger(item.kick)||now-item.kick>14400000||item.kick>now+60000||
+        (x.e&&x.e.kick!==item.kick)||(x.row?.dataset.kick&&Number(x.row.dataset.kick)!==item.kick))return;
+      if(x.e){
+        const prev=x.item;
+        if(item.phase==="LIVE"&&item.halfNo==null&&prev?.halfNo===2)item={...item,halfNo:2};
+        if(item.phase==="LIVE"&&item.halfNo===2&&(!validGoal(item.hh)||!validGoal(item.ah))){
+          const pair=prev?.phase==="HT"?[prev.h,prev.a]:[prev?.hh,prev?.ah];
+          if(pair.every(validGoal)&&pair[0]<=item.h&&pair[1]<=item.a)item={...item,hh:pair[0],ah:pair[1]};
+        }
+      }
+      x.item=item;lastScores.set(item.id,item);
+      odds(x,item,now);
       const score=item.h+" \u2013 "+item.a;
       const phase=item.phase==="FT"?"MS":item.phase==="HT"?"Devre":Number.isInteger(item.m)?item.m+"\u2032":"CANLI";
       x.done=item.phase==="FT";x.at=item.at;
+      if(x.e)return;
       if(x.row){
         x.score.textContent=score;x.label.textContent=phase;
         x.label.classList.toggle("live",!x.done);
@@ -121,12 +231,21 @@
       }else if(x.hero){
         const small=document.createElement("small");small.textContent=phase;
         x.hero.replaceChildren(score,small);
-      }else{
-        x.a.textContent=x.a.textContent.replace(/\d+ \u2013 \d+/,score);
-        if(x.info)x.info.textContent=x.info.textContent.replace(/^[^\u00b7]+/,phase+" ");
-        if(x.done)x.a.closest("section").hidden=true;
       }
     }
+    function display(now,failed){
+      for(const x of targets.values()){
+        if(x.item?.phase==="LIVE"||x.row?.dataset.state==="live"||(x.row?.dataset.state==="upcoming"&&Number(x.row.dataset.kick)<=now))odds(x,x.item,now);
+        if(x.label&&!x.done&&x.at&&now-x.at>480000)x.label.textContent="Teyit bekliyor";
+      }
+      redraw(now,failed);
+      if(picker)filter();
+    }
+    try{
+      const cached=JSON.parse(localStorage.getItem(storeKey)||"[]");
+      for(const r of cached)if(targets.has(r.id)&&Date.now()-r.at<14400000)apply(r,Date.now());
+    }catch{}
+    display(Date.now(),true);
     async function refresh(){
       const now=Date.now();
       if(busy||document.hidden||now<next)return;
@@ -138,12 +257,17 @@
         const data=await r.json();
         if(data.v!==1||!Array.isArray(data.rows)||!Number.isSafeInteger(data.at)||data.at<latest||data.at>now+60000||now-data.at>480000)throw Error();
         latest=data.at;
-        for(const item of data.rows)apply(item,now);
-        if(picker)filter();
+        for(const item of data.rows)if(item)apply(item,Date.now());
+        try{
+          const merged=new Map(JSON.parse(localStorage.getItem(storeKey)||"[]").filter(x=>now-x.at<14400000).map(x=>[x.id,x]));
+          for(const [id,r] of lastScores)if(!merged.has(id)||merged.get(id).at<=r.at)merged.set(id,r);
+          localStorage.setItem(storeKey,JSON.stringify([...merged.values()]));
+        }catch{}
+        display(now,false);
         let stale=false,visible=false;
         for(const x of targets.values()){
           if(x.done)continue;
-          if(x.at||x.row?.dataset.state==="live"||x.a||x.hero){
+          if(x.item||x.at||x.row?.dataset.state==="live"||x.a||x.hero){
             visible=true;
             if(!x.at||now-x.at>480000){
               stale=true;
@@ -151,11 +275,12 @@
             }
           }
         }
-        notice.hidden=!visible&&!data.rows.some(x=>targets.has(x.id));
+        notice.hidden=!visible&&!data.rows.some(x=>x&&targets.has(x.id));
         notice.style.color=stale?"#993c18":"#175750";
         notice.textContent=stale?"Baz\u0131 skorlar gecikiyor. Son bilinen skorlar g\u00f6steriliyor.":"Skor kontrol\u00fc "+time(latest)+" \u00b7 Di\u011fer veriler yay\u0131n saatine aittir.";
         next=Math.max(now+45000,latest+310000);
       }catch{
+        display(now,true);
         notice.hidden=false;notice.style.color="#993c18";
         notice.textContent="Skor verisi gecikiyor. "+(latest?"Son kontrol "+time(latest):"Son yay\u0131n g\u00f6steriliyor.");
       }finally{clearTimeout(timer);busy=false;}
