@@ -208,6 +208,73 @@ def priority_odds(s, api, current):
         api.run_budget = original
 
 
+def league_windows(s, current, at):
+    known, busy = set(), set()
+    for e in s["matches"].values():
+        code = e.get("code")
+        if e.get("season") != current or code not in s["leagues"]:
+            continue
+        kick = date(e.get("date"))
+        if not kick:
+            busy.add(code)
+            continue
+        known.add(code)
+        hours = (kick-at).total_seconds()/3600
+        if (e.get("status") == "live" or -6 <= hours <= 48 or
+                (-48 <= hours < -6 and not finished(e) and
+                 e.get("status") not in ("cancelled","postponed"))):
+            busy.add(code)
+    return {c: .35 if c in busy or c not in known else 6 for c in s["leagues"]}
+
+
+def player_baselines(s, current):
+    latest = {}
+    for e in s["matches"].values():
+        if e.get("season") != current or not finished(e): continue
+        t = date(e.get("date"))
+        if not t: continue
+        for side in ("home","away"):
+            key = (e.get("code"), e.get(side+"_id"))
+            if key not in latest or t > latest[key][0]:
+                latest[key] = (t, [e["id"], e["hs"], e["as"]])
+    return {k:v[1] for k,v in latest.items()}
+
+
+def player_interval(cache, baseline):
+    if not cache.get("players") or "last_result" not in cache: return 12
+    if cache.get("last_result") != baseline:
+        return 0
+    return 24
+
+
+def audit_history(s, active, at):
+    # Compare scores only. Detailed form stats still need the provider.
+    teams = {e[k] for e in active for k in ("home_id","away_id")}
+    local = defaultdict(list)
+    for m in s["matches"].values():
+        if not finished(m): continue
+        for k in ("home_id","away_id"):
+            if m.get(k) in teams: local[m[k]].append(m)
+    counts = Counter()
+    def signature(rows):
+        return [(m["id"],m["home_id"],m["away_id"],m["hs"],m["as"]) for m in rows[:10]]
+    for e in active:
+        for side in ("home","away"):
+            tid=e[side+"_id"]
+            rows=s["teams"].get(tid,{}).get("matches") or []
+            checked=date(s["stamps"].get("teamhistory:"+tid))
+            if not checked or not timedelta(0)<=at-checked<=timedelta(hours=8):
+                counts["stale_or_missing"]+=1
+                continue
+            for venue in (None,side):
+                ref=signature(previous(rows,e,tid,venue))
+                own=signature(previous(local[tid],e,tid,venue))
+                key="overall" if not venue else "venue"
+                result="short_reference" if len(ref)<10 else "match" if ref==own else "different"
+                counts[key+"_"+result]+=1
+    print("FM_HISTORY",json.dumps(dict(counts),sort_keys=True))
+
+
 def collect(s,api,history):
     today=now().date()
     league_signature=json.dumps([CFG["leagues"],CFG.get("league_ids",{})],sort_keys=True,ensure_ascii=True)
@@ -236,14 +303,19 @@ def collect(s,api,history):
                     v=choose_season(rows,t)
                     if v: s["seasons"][code+":"+t]=str(v["id"])
     current=targets[0]
+    windows=league_windows(s,current,now())
+    skipped_windows=0
     # Refresh the active window first, including fixtures, live and final scores.
     for code,lid in s["leagues"].items():
         sid=s["seasons"].get(code+":"+current)
         if not sid: continue
         key="window:"+code
-        ok,rows=attempt(s,key,lambda: list(api.pages("events/",league_id=lid,season_id=sid,date_from=(today-timedelta(days=2)).isoformat(),date_to=(today+timedelta(days=7)).isoformat())),.35)
+        if windows[code]==6 and due(s,key,.35) and not due(s,key,6):
+            skipped_windows+=1
+        ok,rows=attempt(s,key,lambda: list(api.pages("events/",league_id=lid,season_id=sid,date_from=(today-timedelta(days=2)).isoformat(),date_to=(today+timedelta(days=7)).isoformat())),windows[code])
         if ok:
             for r in rows: merge_event(s,r,code,current)
+    print("FM_WINDOW_DEFERRED",skipped_windows)
     ok,live=attempt(s,"live",lambda:api.get("events/live/"),.25)
     if ok and live:
         rows=live if isinstance(live,list) else live.get("results",live.get("events",[]))
@@ -301,6 +373,10 @@ def collect(s,api,history):
     playercache=s.setdefault("player_season_cache",{})
     requests=0
     active=sorted((e for e in s["matches"].values() if e.get("code") in s["leagues"] and e.get("season")==current and e["status"]=="upcoming" and date(e["date"]) and now()<date(e["date"])<=now()+timedelta(days=2)),key=lambda e:e["date"])
+    baselines=player_baselines(s,current)
+    audit_history(s,active,now())
+    deferred=set()
+    attempted=set()
     for e in active:
         kick=date(e["date"]);lid=s["leagues"][e["code"]];sid=s["seasons"].get(e["code"]+":"+current)
         if not sid:continue
@@ -309,23 +385,33 @@ def collect(s,api,history):
             tid=e[side+"_id"];key=f"playerseason:{tid}:{lid}:{sid}"
             cache=playercache.get(key,{})
             stamp_time=date(cache.get("asof"))
-            if requests<16 and (not stamp_time or (now()-stamp_time).total_seconds()>12*3600):
+            baseline=baselines.get((e["code"],tid))
+            interval=player_interval(cache,baseline)
+            if interval==0 and date(s["stamps"].get(key)) != stamp_time:
+                interval=12
+            if interval==24 and stamp_time and timedelta(hours=12)<=now()-stamp_time<timedelta(hours=24):
+                deferred.add(key)
+            if key not in attempted and requests<16 and (not stamp_time or now()-stamp_time>=timedelta(hours=interval)) and due(s,key,interval):
                 if api.used>=api.run_budget-8: break
+                attempted.add(key)
                 requests+=1
                 def get_player_totals():
                     raw=api.get(f"teams/{tid}/player-stats/",season_id=sid,league_id=lid)
+                    if not raw: return {}
                     players=normalize_player_stats(raw)
                     while isinstance(raw,dict) and raw.get("next"):
                         raw=api.get(raw["next"])
+                        if not raw: return {}
                         players.update(normalize_player_stats(raw))
                     return players
-                ok,players=attempt(s,key,get_player_totals,12)
-                if ok:
-                    cache={"asof":now().isoformat(),"players":players or {},"code":e["code"],"season":e["season"]}
+                ok,players=attempt(s,key,get_player_totals,interval)
+                if ok and players:
+                    cache={"asof":s["stamps"][key],"last_result":baseline,"players":players,"code":e["code"],"season":e["season"]}
                     playercache[key]=cache
             observed=date(cache.get("asof"))
             if observed and observed<kick and cache.get("players"):
                 s["details"].setdefault(e["id"],{}).setdefault("player_season",{})[side]=cache
+    print("FM_PLAYER_DEFERRED",len(deferred))
     # Match enrichment is a rotating queue. Live / near fixtures first, then unfilled archive.
     t=now()
     def priority(e):
