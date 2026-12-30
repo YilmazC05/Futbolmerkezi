@@ -175,6 +175,8 @@ jobs:
               raw=state.read_bytes()
               after=check(raw)
               protect(before,after)
+              for k,v in before.get("google_pre_v1",{}).items():
+                  if after.get("google_pre_v1",{}).get(k)!=v: sys.exit("::error::Google archive regression")
               print("Tahmin arşivi",len(after.get("forecast_archive",{})))
               for k in (*minimum,"odds","details"):
                   if before[k].keys()-after[k].keys():
@@ -259,6 +261,98 @@ jobs:
           [[ "$HISTORY" == "true" ]] && args+=(--history)
           test -s .state/state.json
           python -u sync.py "${args[@]}"
+      - name: Google pre-match import (read only)
+        if: env.FM_RENDER_ONLY == 'no'
+        env:
+          FM_BRIDGE_URL: ${{ secrets.FM_BRIDGE_URL }}
+          FM_BRIDGE_KEY: ${{ secrets.FM_BRIDGE_KEY }}
+        run: |
+          python - <<'PYBRIDGE'
+          import os,json,re,time,secrets,hmac,hashlib,math,urllib.request,urllib.parse
+          from datetime import datetime
+          from pathlib import Path
+          
+          def pull(url,key):
+              if not re.fullmatch(r'https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec',url):
+                  raise ValueError()
+              if not re.fullmatch(r'[A-Za-z0-9_-]{43,128}',key): raise ValueError()
+              def sign(s): return hmac.new(key.encode(),s.encode(),hashlib.sha256).hexdigest()
+              ts=int(time.time()*1000)
+              nonce=secrets.token_hex(16)
+              ident=f'{ts}:{nonce}'
+              data=dict(ts=ts,nonce=nonce,mac=sign('FM1:read:'+ident))
+              class GoogleOnly(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,req,fp,code,msg,headers,newurl):
+                      u=urllib.parse.urlsplit(newurl)
+                      if u.scheme!='https' or u.netloc!='script.googleusercontent.com' or code not in (302,303):
+                          raise ValueError()
+                      return super().redirect_request(req,fp,code,msg,headers,newurl)
+              request=urllib.request.Request(url,json.dumps(data).encode(),{'Content-Type':'application/json'})
+              with urllib.request.build_opener(GoogleOnly()).open(request,timeout=20) as response:
+                  packet=json.loads(response.read(1500000))
+              body=packet['body']
+              if not hmac.compare_digest(sign('FM1:result:'+ident+':'+body),packet['mac']): raise ValueError()
+              return json.loads(body)
+          
+          def merge(state,payload,now):
+              old=state.get('google_pre_v1',{})
+              added={}
+              stats=dict(new=0,duplicate=0,conflict=0,rejected=0,restored=len(old))
+              for m in payload['records']:
+                  eid=m['id']
+                  kick=m['kick']
+                  event=state['matches'].get(eid)
+                  if not event or type(kick)!=int or not re.fullmatch('[0-9]+',eid):
+                      stats['rejected']+=1
+                      continue
+                  dt=datetime.fromisoformat(event['date'].replace('Z','+00:00'))
+                  if not dt.tzinfo or round(dt.timestamp()*1000)!=kick:
+                      stats['rejected']+=1
+                      continue
+                  for n,v in m['slots'].items():
+                      p=v['prices']
+                      observed=v['observed']
+                      if not (n in list('123456') and type(observed)==int and observed<=now and
+                              0<kick-observed<=1800000 and kick-observed<=int(n)*300000 and
+                              type(v['pages'])==int and v['pages']>0 and v['kind']=='last_observed_pre_match' and
+                              isinstance(p,dict) and p and set(p)<=set('HDAOUYN') and
+                              all(not set(p).intersection(g) or set(g)<=set(p) for g in ('HDA','OU','YN')) and
+                              all(type(x) in (int,float) and math.isfinite(x) and x>1 for x in p.values())):
+                          stats['rejected']+=1
+                          continue
+                      k=f'{eid}:{kick}:{n}'
+                      item=dict(id=eid,kick=kick,slot=int(n),observed=observed,prices=dict(p),pages=v['pages'],
+                                kind='last_observed_pre_match',source='google_consensus')
+                      prior=added.get(k,old.get(k))
+                      if prior is not None:
+                          stats['duplicate' if prior==item else 'conflict']+=1
+                      else:
+                          added[k]=item
+                          stats['new']+=1
+              if added: state['google_pre_v1']={**old,**added}
+              return stats
+          
+          def run():
+              url=os.environ.get('FM_BRIDGE_URL')
+              key=os.environ.get('FM_BRIDGE_KEY')
+              if not url and not key:
+                  print('FM_BRIDGE disabled')
+                  return
+              path=Path('.state/state.json')
+              try:
+                  payload=pull(url,key)
+                  state=json.loads(path.read_bytes())
+                  stats=merge(state,payload,int(time.time()*1000))
+                  stats.update(bytes=int(payload['bytes']),malformed=int(payload['malformed']))
+                  if stats['new']:
+                      tmp=path.with_suffix('.bridge')
+                      tmp.write_text(json.dumps(state,ensure_ascii=False,separators=(',',':')))
+                      tmp.replace(path)
+                  print('FM_BRIDGE',json.dumps(stats))
+              except Exception:
+                  print('::warning::FM_BRIDGE import skipped. Google records retained.')
+          if __name__=='__main__': run()
+          PYBRIDGE
       - name: Kayıtları karşılaştır ve şifreli kopyayı doğrula
         id: guard
         if: env.FM_RENDER_ONLY == 'no'
@@ -301,3 +395,4 @@ jobs:
       - name: Yayınla
         id: deployment
         uses: actions/deploy-pages@v4
+
