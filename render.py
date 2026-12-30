@@ -306,7 +306,7 @@ def page(title,body,root="./",active="matches",updated="",demo=False):
     return f'''<!doctype html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)} \u00b7 Futbol Merkezi</title><link rel="stylesheet" href="{root}assets/style.css"><style>.pick-line.hybrid{{background:#f6f2ff;border-color:#ded4f5}}.hybrid .pick-label{{color:#624398}}.dual-picks.wide .hybrid{{grid-column:1/-1}}.topbar nav{{flex-wrap:wrap}}@media(max-width:600px){{.topbar nav{{gap:0 12px}}.topbar nav a{{font-size:11px}}}}</style></head><body>
 <header class="topbar"><a class="brand" href="{root}index.html"><span class="mark">FM</span> Futbol Merkezi</a><nav><a class="{"active" if active=="matches" else ""}" href="{root}index.html">Ma\u00e7lar</a><a class="{"active" if active=="second" else ""}" href="{root}second.html">2. Yar\u0131</a><a class="{"active" if active=="performance" else ""}" href="{root}performance.html">Model performans\u0131</a><a class="{"active" if active=="coverage" else ""}" href="{root}coverage.html">Veri kapsam\u0131</a></nav><span class="source">G\u00fcncelleme: {esc(time_str(updated))}</span></header>
 {"<div class='demo'>\u00d6RNEK VER\u0130 \u2014 ger\u00e7ek ma\u00e7 veya tahmin de\u011fildir</div>" if demo else ""}
-<main class="shell">{body}</main><footer>90 dakika sonucu \u00b7 T\u00fcrkiye saati \u00b7 Yaln\u0131zca istatistiksel de\u011ferlendirme. Resm\u00ee lig verisi de\u011fildir. G\u00fcncellemeler gecikebilir.<details><summary style="cursor:pointer;margin-top:8px">Veri kaynaklar\u0131 ve y\u00f6ntem</summary><p>Ana Model tahminleri, ma\u00e7 verileri ve sa\u011flay\u0131c\u0131 olas\u0131l\u0131klar\u0131: <a class="source-link" href="https://sports.bzzoiro.com/" rel="noopener noreferrer" target="_blank">Bzzoiro Sports Data (BSD)</a>. <a class="source-link" href="https://sports.bzzoiro.com/predictions/" rel="noopener noreferrer" target="_blank">Tahmin kayna\u011f\u0131</a> \u00b7 <a class="source-link" href="https://sports.bzzoiro.com/docs/api-license/" rel="noopener noreferrer" target="_blank">Veri lisans\u0131</a>.</p><p>Dixon\u2013Coles, Futbol Merkezi taraf\u0131ndan hesaplanan ba\u011f\u0131ms\u0131z, zaman a\u011f\u0131rl\u0131kl\u0131 Poisson\u2013Dixon\u2013Coles modelidir.</p></details></footer><script src="{root}assets/app.js" defer></script></body></html>'''
+<main class="shell">{body}</main><footer>90 dakika sonucu \u00b7 T\u00fcrkiye saati \u00b7 Yaln\u0131zca istatistiksel de\u011ferlendirme. Resm\u00ee lig verisi de\u011fildir. G\u00fcncellemeler gecikebilir.<details><summary style="cursor:pointer;margin-top:8px">Veri kaynaklar\u0131 ve y\u00f6ntem</summary><p>Ana Model tahminleri, ma\u00e7 verileri ve sa\u011flay\u0131c\u0131 olas\u0131l\u0131klar\u0131: <a class="source-link" href="https://sports.bzzoiro.com/" rel="noopener noreferrer" target="_blank">Bzzoiro Sports Data (BSD)</a>. <a class="source-link" href="https://sports.bzzoiro.com/predictions/" rel="noopener noreferrer" target="_blank">Tahmin kayna\u011f\u0131</a> \u00b7 <a class="source-link" href="https://sports.bzzoiro.com/docs/api-license/" rel="noopener noreferrer" target="_blank">Veri lisans\u0131</a>.</p><p>Dixon\u2013Coles, Futbol Merkezi taraf\u0131ndan hesaplanan ba\u011f\u0131ms\u0131z, zaman a\u011f\u0131rl\u0131kl\u0131 Poisson\u2013Dixon\u2013Coles modelidir.</p></details></footer><script src="{root}assets/app.js?v=fm15-31a" defer></script></body></html>'''
 def board_prices(e, odds):
     if e["status"] == "live":
         return {}
@@ -545,10 +545,24 @@ def detail_page(s,e,all_rows,by_team=None,ranks=None):
     if det.get("incidents"):out+=panel("Ma\u00e7 olaylar\u0131",generic_data(det["incidents"]))
     out+='<div id="prediction">'+panel("Ana Model",official_html(s,e,p))+panel("Dixon\u2013Coles",independent_html(s,e))+panel("HYB \u00b7 Deneysel",hybrid_panel(s,e))+panel("Ana Model \u00b7 Di\u011fer olas\u0131l\u0131klar",predictions_html(e,p,odds))+'</div>'
     return out
-def listing(s,config,events,days,target,root):
+def carry_matches(by_day,target,ref):
+    # Only include the previous Istanbul date during the four-hour FM15 window.
+    if target!=ref.astimezone(TZ).date().isoformat():return []
+    previous=(ref.astimezone(TZ).date()-timedelta(days=1)).isoformat()
+    return [e for e in by_day.get(previous,()) if e.get("status") in ("live","upcoming")
+            and ref-timedelta(hours=4)<=date(e["date"])<=ref]
+
+def listing(s,config,events,days,target,root,carry=()):
     by=defaultdict(list)
     for e in events:
         if day(e["date"])==target: by[e["code"]].append(e)
+    known={e["id"] for e in events}
+    extra=set()
+    for e in carry:
+        if e["id"] not in known and e.get("status") in ("live","upcoming") and day(e["date"])!=target:
+            by[e["code"]].append(e)
+            extra.add(e["id"])
+            known.add(e["id"])
     title={r[0]:LEAGUES.get(r[0],r[1]+" \u00b7 "+r[3]) for r in config["leagues"]}
     side='<aside class="league-list"><h2>Ligler <span>'+str(len(title))+'</span></h2><button class="league active" data-league="all">T\u00fcm ligler <b>'+str(sum(len(x) for x in by.values()))+'</b></button>'+''.join(f'<button class="league" data-league="{esc(c)}"><span>{esc(n)}</span><b>{len(by[c])}</b></button>' for c,n in title.items())+'</aside>'
     options=''.join(f'<option value="{root}dates/{d}.html" {"selected" if d==target else ""}>{esc(d)}</option>' for d in days)
@@ -571,7 +585,8 @@ def listing(s,config,events,days,target,root):
             prices=[board.get(k) for k in "HDA"]
             official=public_pick(s,e); own=own_pick(s,e)
             odds_cells=''.join(f'<span class="odd {"chosen" if official and official["key"]==market_code("FT","1x2","",k) else "secondary-chosen" if own and own["key"]==market_code("FT","1x2","",k) else ""}">{fmt(v)}</span>' for k,v in zip(("H","D","A"),prices))
-            body+=f'<a class="match-row" data-kick="{int(date(e["date"]).timestamp()*1000)}" data-state="{esc(e["status"])}" data-search="{esc(e["home"]+" "+e["away"])}" href="{root}matches/{e["id"]}.html"><span class="fixture"><span class="kick {"live" if e["status"]=="live" else ""}">{esc(STATUS.get(e["status"],"")) if e["status"]!="upcoming" else esc(clock(e))}{(" "+str(e["minute"])+"\u2032") if e["status"]=="live" and e["minute"] is not None else ""}</span><span class="teams"><b>{esc(e["home"])}</b><b>{esc(e["away"])}</b></span><strong class="row-score">{esc(score(e))}</strong></span>{odds_cells}<div class="row-pick">{dual_pick(s,e)}</div></a>'
+            carry_label='<small style="display:block">D&#252;nden devam</small>' if e["id"] in extra else ""
+            body+=f'<a class="match-row" data-carry="{int(e["id"] in extra)}" data-kick="{int(date(e["date"]).timestamp()*1000)}" data-state="{esc(e["status"])}" data-search="{esc(e["home"]+" "+e["away"])}" href="{root}matches/{e["id"]}.html"><span class="fixture"><span class="kick {"live" if e["status"]=="live" else ""}">{esc(STATUS.get(e["status"],"")) if e["status"]!="upcoming" else esc(clock(e))}{(" "+str(e["minute"])+"\u2032") if e["status"]=="live" and e["minute"] is not None else ""}</span><span class="teams">{carry_label}<b>{esc(e["home"])}</b><b>{esc(e["away"])}</b></span><strong class="row-score">{esc(score(e))}</strong></span>{odds_cells}<div class="row-pick">{dual_pick(s,e)}</div></a>'
         body+='</section>'
     body+='<div id="empty" class="empty" '+("hidden" if by else "")+'>Bu filtrede ma\u00e7 yok.</div></div></div>'
     return body
@@ -756,9 +771,9 @@ def build(s,config,dest,demo=False,cache_dir=None):
     demo_today=s.get("demo_day",today) if demo else today
     if demo_today not in days: days.append(demo_today);days.sort()
     kw={"updated":s.get("synced"),"demo":demo}
-    (dest/"index.html").write_text(page("Ma\u00e7lar",listing(s,config,by_day[demo_today],days,demo_today,"./"),**kw),encoding="utf-8")
+    (dest/"index.html").write_text(page("Ma\u00e7lar",listing(s,config,by_day[demo_today],days,demo_today,"./",carry_matches(by_day,demo_today,generated) if not demo else ()),**kw),encoding="utf-8")
     for d in days:
-        (dest/"dates"/(d+".html")).write_text(page("Ma\u00e7lar \u00b7 "+d,listing(s,config,by_day[d],days,d,"../"),root="../",**kw),encoding="utf-8")
+        (dest/"dates"/(d+".html")).write_text(page("Ma\u00e7lar \u00b7 "+d,listing(s,config,by_day[d],days,d,"../",carry_matches(by_day,d,generated) if not demo else ()),root="../",**kw),encoding="utf-8")
     for e in events:
         rank = ranks[e["id"]]
         def generate():
