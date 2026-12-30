@@ -1,4 +1,4 @@
-name: Futbol Merkezi · 27 model deneyi
+name: Futbol Merkezi - 27 model deneyi
 on:
   workflow_dispatch:
   push:
@@ -25,10 +25,11 @@ jobs:
           key: backtest-read-${{ github.run_id }}
           restore-keys: football-state-v2-
           fail-on-cache-miss: true
-      - name: Elo zaman ağırlıklarını da gün gün değerlendir
+      - name: Elo zaman agirliklarini da gun gun degerlendir
         env:
           OPENBLAS_NUM_THREADS: "1"
-          CACHE_PASS: ${{ secrets.STATE_KEY || secrets.BSD_API_TOKEN }}
+          CACHE_PASS: ${{ secrets.BSD_API_TOKEN }}
+          STATE_PASS: ${{ secrets.STATE_KEY }}
         run: |
           python - <<'PY'
           # Futbol Merkezi V2 - archive protection
@@ -55,17 +56,23 @@ jobs:
               if not when.tzinfo: raise ValueError("timestamp")
               return obj
 
-          def crypt(data, decrypt=False):
-              args=["openssl","enc","-aes-256-cbc","-pbkdf2","-iter","200000","-pass","env:CACHE_PASS"]
+          def crypt(data, decrypt=False, slot="CACHE_PASS"):
+              args=["openssl","enc","-aes-256-cbc","-pbkdf2","-iter","200000","-pass","env:"+slot]
               args += ["-d"] if decrypt else ["-salt"]
               return subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
 
-          def tag(body):
-              key=hashlib.pbkdf2_hmac("sha256",os.environ["CACHE_PASS"].encode(),b"FM-state-auth-"+body[:16],200000)
-              return hmac.digest(key,body,"sha256")
+          def tag(body, slot="CACHE_PASS"):
+              key=hashlib.pbkdf2_hmac("sha256",os.environ[slot].encode(),b"FM-state-auth-"+body[:16],200000)
+              return hmac.digest(key,(b"FM4:" if slot=="STATE_PASS" else b"")+body,"sha256")
 
           def decode(data):
-              if data.startswith(magic):
+              if data.startswith(b"FM4:"):
+                  # Never try the API token on a migrated packet.
+                  body=data[36:]
+                  if not os.getenv("STATE_PASS") or not hmac.compare_digest(data[4:36],tag(body,"STATE_PASS")):
+                      raise ValueError("FM4 authentication")
+                  raw=gzip.decompress(crypt(body,True,"STATE_PASS"))
+              elif data.startswith(magic):
                   body=data[36:]
                   if not hmac.compare_digest(data[4:36],tag(body)): raise ValueError("tag")
                   raw=gzip.decompress(crypt(body,True))
@@ -73,6 +80,7 @@ jobs:
                   raw=crypt(data,True)
               else: raise ValueError("format")
               return raw,check(raw)
+
           from experiment import emit
           raw,obj=decode(cache.read_bytes())
           emit(obj,json.loads(Path("config.json").read_text()))
