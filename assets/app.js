@@ -30,6 +30,93 @@
       if(opt&&picker.value!==opt.value)location.replace(opt.value);
     }
   }
-  // GitHub Pages refresh is snapshot-based. Reload visible live boards, not detail sections.
-  if(document.querySelector(".match-row[data-state='live']"))setTimeout(()=>{if(!document.hidden)location.reload()},180000);
+
+  // Liste gÃ¶rÃ¼nÃ¼mÃ¼. AyrÄ±ntÄ± sayfasÄ±ndaki model aÃ§Ä±klamalarÄ±nÄ± koru.
+  const style=document.createElement("style");
+  style.textContent=`
+    .topbar .source{display:block;color:#c6e6e5;font-size:12px}
+    @media(max-width:760px){.topbar .source{margin:0;padding:2px 0}}
+    .match-row .dual-picks{gap:2px;min-width:0}
+    .match-row .pick-line{display:flex;flex-wrap:wrap;align-items:center;gap:1px 4px;padding:2px 3px;min-width:0}
+    .match-row .pick-line .pick-label{font-size:10px}
+    .match-row .pick-line .pick{padding:1px 2px;font-size:11px;line-height:1.2;min-width:0}
+    .match-row .pick-line small{font-size:10px;line-height:1.2}
+    .match-row .pick-line small:empty{display:none}
+    .match-row .pick-line .pick-status{font-size:10px}
+    .match-row .pick.pending .pick-status{display:none}
+    .datebar input[type=date]{font:inherit;font-size:14px;background:white;color:#19383e;border:1px solid #cedde0;border-radius:7px;padding:5px;max-width:145px}
+  `;
+  document.head.append(style);
+  for(const line of document.querySelectorAll(".match-row .pick-line")){
+    const label=line.querySelector(".pick-label"), badge=line.querySelector(".pick");
+    if(!label||!badge)continue;
+    const name=label.textContent, desc=badge.textContent;
+    label.title=name;
+    label.setAttribute("aria-label",name);
+    label.textContent=line.classList.contains("primary")?"Ana":line.classList.contains("hybrid")?"HYB*":"DC";
+    badge.title=desc;
+    badge.setAttribute("aria-label",desc);
+    if(!badge.querySelector(".pick-status") && badge.classList.contains("unknown"))badge.textContent="â";
+  }
+  if(picker){
+    const notes=document.createElement("small");
+    notes.style.cssText="display:block;margin:5px 0;color:#476168;font-size:11px";
+    notes.textContent="DC DixonâColes Â· HYB* Deneysel Â· â DoÄrulanmÄ±Å seÃ§im yok";
+    picker.parentElement.after(notes);
+    const dates=new Map([...picker.options].map(o=>[o.text.trim(),o.value]));
+    if(dates.size>14){
+      const input=document.createElement("input");
+      input.type="date";
+      if(input.type==="date"){
+        const keys=[...dates.keys()].sort();
+        input.min=keys[0]; input.max=keys.at(-1);
+        input.value=picker.selectedOptions[0].text.trim();
+        input.setAttribute("aria-label","MaÃ§ tarihi");
+        input.onchange=()=>{
+          const target=dates.get(input.value);
+          if(target)location.href=target;
+          else {input.value=picker.selectedOptions[0].text.trim();notes.textContent="Bu tarihte kayÄ±t yok. Oklarla kayÄ±tlÄ± gÃ¼nlere geÃ§ebilirsiniz.";}
+        };
+        picker.style.display="none";picker.after(input);
+      }
+    }
+  }
+  const second=document.querySelector('.topbar nav a.active[href$="second.html"]');
+  const source=document.querySelector(".topbar .source");
+  if(!source||(!picker&&!second))return;
+  const stateKey="fm-board:"+location.pathname+location.search;
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(stateKey));
+    sessionStorage.removeItem(stateKey);
+    if(saved && Date.now()-saved.time<60000){
+      if(search)search.value=saved.q;
+      leagueButtons.find(b=>b.dataset.league===saved.league)?.click();
+      stateButtons.find(b=>b.dataset.state===saved.status)?.click();
+      filter();
+    }
+  }catch{}
+  // Sadece yayÄ±mlanan sayfayÄ± kontrol et. BSD isteÄi oluÅturmaz.
+  const period=180000;
+  let last=Date.now(),busy=false;
+  const ready=()=>!document.hidden&&!document.activeElement?.matches("input,select,textarea");
+  async function check(){
+    if(busy||!ready()||Date.now()-last<period)return;
+    busy=true;last=Date.now();
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),15000);
+    try{
+      const res=await fetch(location.href,{cache:"no-store",signal:controller.signal});
+      if(!res.ok)return;
+      const doc=new DOMParser().parseFromString(await res.text(),"text/html");
+      const stamp=doc.querySelector(".topbar .source");
+      if(stamp&&stamp.textContent!==source.textContent&&ready()){
+        try{sessionStorage.setItem(stateKey,JSON.stringify({time:Date.now(),league,status,q:search?.value||""}));}catch{}
+        location.reload();
+      }
+    }catch{}finally{busy=false;clearTimeout(timeout);}
+  }
+  setInterval(check,15000);
+  document.addEventListener("visibilitychange",check);
+  window.addEventListener("pageshow",check);
 })();
+
