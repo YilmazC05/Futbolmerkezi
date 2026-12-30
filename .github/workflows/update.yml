@@ -62,7 +62,8 @@ jobs:
       - name: Arşivi doğrula ve gerekirse yedeği bul
         env:
           GH_TOKEN: ${{ github.token }}
-          CACHE_PASS: ${{ secrets.STATE_KEY || secrets.BSD_API_TOKEN }}
+          CACHE_PASS: ${{ secrets.BSD_API_TOKEN }}
+          STATE_PASS: ${{ secrets.STATE_KEY }}
           RECOVERY_ID: ${{ inputs.recovery_id }}
         shell: bash
         run: |
@@ -92,17 +93,23 @@ jobs:
               if not when.tzinfo: raise ValueError("timestamp")
               return obj
 
-          def crypt(data, decrypt=False):
-              args=["openssl","enc","-aes-256-cbc","-pbkdf2","-iter","200000","-pass","env:CACHE_PASS"]
+          def crypt(data, decrypt=False, slot="CACHE_PASS"):
+              args=["openssl","enc","-aes-256-cbc","-pbkdf2","-iter","200000","-pass","env:"+slot]
               args += ["-d"] if decrypt else ["-salt"]
               return subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
 
-          def tag(body):
-              key=hashlib.pbkdf2_hmac("sha256",os.environ["CACHE_PASS"].encode(),b"FM-state-auth-"+body[:16],200000)
-              return hmac.digest(key,body,"sha256")
+          def tag(body, slot="CACHE_PASS"):
+              key=hashlib.pbkdf2_hmac("sha256",os.environ[slot].encode(),b"FM-state-auth-"+body[:16],200000)
+              return hmac.digest(key,(b"FM4:" if slot=="STATE_PASS" else b"")+body,"sha256")
 
           def decode(data):
-              if data.startswith(magic):
+              if data.startswith(b"FM4:"):
+                  # Never try the API token on a migrated packet.
+                  body=data[36:]
+                  if not os.getenv("STATE_PASS") or not hmac.compare_digest(data[4:36],tag(body,"STATE_PASS")):
+                      raise ValueError("FM4 authentication")
+                  raw=gzip.decompress(crypt(body,True,"STATE_PASS"))
+              elif data.startswith(magic):
                   body=data[36:]
                   if not hmac.compare_digest(data[4:36],tag(body)): raise ValueError("tag")
                   raw=gzip.decompress(crypt(body,True))
@@ -132,12 +139,17 @@ jobs:
               if a.get("digest") and a["digest"]!="sha256:"+hashlib.sha256(data).hexdigest():
                   raise ValueError("digest")
               with zipfile.ZipFile(io.BytesIO(data)) as z:
-                  return decode(z.read("state.enc"))
+                  data=z.read("state.enc")
+                  if cache.exists() and cache.read_bytes()[:4]==b"FM4:" and not data.startswith(b"FM4:"):
+                      raise ValueError("no downgrade")
+                  return decode(data)
 
           def restore():
               state.parent.mkdir(exist_ok=True)
               try:
-                  raw,obj=decode(cache.read_bytes())
+                  packet=cache.read_bytes()
+                  raw,obj=decode(packet)
+                  print("Arşiv biçimi:", "FM4" if packet.startswith(b"FM4:") else "eski")
                   print("Önbellek doğrulandı.")
               except Exception:
                   print("::warning::Önbellek yok veya geçersiz. Yedekler kontrol ediliyor.")
@@ -178,23 +190,31 @@ jobs:
                               if any(p==v.get("latest") or p==v.get("legacy") for v in versions):continue
                           if p!=after[k][eid]:
                               sys.exit("::error::Kilitli tahmin değişti: "+k+" "+eid)
-              body=crypt(gzip.compress(raw,compresslevel=5))
-              packet=magic+tag(body)+body
+              modern=bool(os.getenv("STATE_PASS"))
+              slot="STATE_PASS" if modern else "CACHE_PASS"
+              body=crypt(gzip.compress(raw,compresslevel=5),slot=slot)
+              packet=(b"FM4:" if modern else magic)+tag(body,slot)+body
+              migrated=modern and (not cache.exists() or cache.read_bytes()[:4]!=b"FM4:")
               if decode(packet)[0]!=raw: raise ValueError("round trip")
               cache.parent.mkdir(exist_ok=True)
               tmp=cache.with_suffix(".tmp")
               tmp.write_bytes(packet)
+              if tmp.read_bytes()!=packet: raise ValueError("disk verification")
               tmp.replace(cache)
+              print("Doğrulanan biçim:", "FM4" if modern else "FM3")
               print("Doğrulanan şifreli arşiv (bayt)",len(packet))
               today=dt.datetime.now(dt.timezone.utc).date().isoformat()
-              need=os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
+              need=migrated or os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
               if not need:
                   try: need=not any(a["created_at"][:10]==today for a in candidates())
                   except Exception: need=True
               with open(os.environ["GITHUB_OUTPUT"],"a") as out:
                   print("backup="+str(need).lower(),file=out)
           if __name__=="__main__":
-              if not os.getenv("CACHE_PASS"):sys.exit("::error::Şifre anahtarı yok.")
+              key=os.getenv("STATE_PASS","")
+              if key and (not key.isascii() or not key.isprintable() or len(key)<32 or len(key)>128 or key.strip()!=key or key==os.getenv("CACHE_PASS")):
+                  sys.exit("::error::Bağımsız, 32-128 karakterli STATE_KEY gerekli.")
+              if not os.getenv("CACHE_PASS") and not key:sys.exit("::error::Şifre anahtarı yok.")
               {"restore":restore,"save":save}[sys.argv[1]]()
           PYGUARD
           python "$RUNNER_TEMP/archive_guard.py" restore
@@ -244,14 +264,9 @@ jobs:
         if: env.FM_RENDER_ONLY == 'no'
         env:
           GH_TOKEN: ${{ github.token }}
-          CACHE_PASS: ${{ secrets.STATE_KEY || secrets.BSD_API_TOKEN }}
+          CACHE_PASS: ${{ secrets.BSD_API_TOKEN }}
+          STATE_PASS: ${{ secrets.STATE_KEY }}
         run: python "$RUNNER_TEMP/archive_guard.py" save
-      - name: Şifreli durumu sakla
-        if: env.FM_RENDER_ONLY == 'no'
-        uses: actions/cache/save@v4
-        with:
-          path: .cache-data/state.enc
-          key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Günlük ve elle başlatılan şifreli yedek
         if: env.FM_RENDER_ONLY == 'no' && steps.guard.outputs.backup == 'true'
         uses: actions/upload-artifact@v4
@@ -260,6 +275,12 @@ jobs:
           path: .cache-data/state.enc
           retention-days: 30
           if-no-files-found: error
+      - name: Şifreli durumu sakla
+        if: env.FM_RENDER_ONLY == 'no'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache-data/state.enc
+          key: football-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Yayın boyutunu ölç
         run: |
           test -s site/index.html
