@@ -3,8 +3,8 @@
   "seasons": ["2026/27", "2025/26", "2024/25"],
   "history": false,
   "timezone": "Europe/Istanbul",
-  "request_budget": 6000,
-  "run_budget": 110,
+  "request_budget": 4800,
+  "run_budget": 100,
   "bootstrap_budget": 1300,
   "leagues": [
     ["A1","Avusturya","Austria","Bundesliga",["Austrian Bundesliga","Bundesliga"]],
