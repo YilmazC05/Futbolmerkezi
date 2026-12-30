@@ -133,7 +133,7 @@ def follow_data(s,events):
         choices=waiting_options(s,e,all_candidates=True)
         if not choices:continue
         stats=((s.get("details",{}).get(e["id"],{}).get("stats") or {}).get("stats") or {})
-        reds=[e[k]+" Â· "+str(n)+" kÄ±rmÄ±zÄ± kart" for k in ("home","away")
+        reds=[e[k]+" \u00b7 "+str(n)+" k\u0131rm\u0131z\u0131 kart" for k in ("home","away")
               if (n:=integer((stats.get(k) or {}).get("red_cards"))) and n>0]
         data.append(dict(id=str(e["id"]),kick=int(kick.timestamp()*1000),home=e["home"],away=e["away"],
                          choices=choices,reds=reds,initial=second_half_ready(e),
@@ -165,10 +165,10 @@ def google_panel(s,e):
     history=google_history(s,e)
     if not history:return ""
     rows=[[datetime.fromtimestamp(t/1000,TZ).strftime("%d.%m %H:%M:%S")]+
-          [f"{prices[k]:.3f}" if k in prices else "â" for k in "HDAOUYN"] for t,prices in history]
-    return panel("Google Â· MaÃ§ Ã¶ncesi oran arÅivi",
-        '<p class="muted">Son gÃ¶zlem '+rows[0][0]+' Â· TÃ¼rkiye saati Â· ResmÃ® kapanÄ±Å ayrÄ±ca gÃ¶sterilir.</p>'+
-        table(["Saat","1","X","2","2,5 Ãst","2,5 Alt","KG Var","KG Yok"],rows))
+          [f"{prices[k]:.3f}" if k in prices else "\u2014" for k in "HDAOUYN"] for t,prices in history]
+    return panel("Google \u00b7 Ma\u00e7 \u00f6ncesi oran ar\u015fivi",
+        '<p class="muted">Son g\u00f6zlem '+rows[0][0]+' \u00b7 T\u00fcrkiye saati \u00b7 Resm\u00ee kapan\u0131\u015f ayr\u0131ca g\u00f6sterilir.</p>'+
+        table(["Saat","1","X","2","2,5 \u00dcst","2,5 Alt","KG Var","KG Yok"],rows))
 
 def second_half_page(s,events):
     cards=[]
@@ -194,7 +194,7 @@ def second_half_page(s,events):
                 f'{info}{body}</section>')
         cards.append((options[0][0],card))
     return ('<h1>2. Yar\u0131 \u00b7 %80 \u00fczeri</h1><p>Ma\u00e7 \u00f6ncesinde %80\u2019i a\u015fan ve son skorda hen\u00fcz ger\u00e7ekle\u015fmeyen se\u00e7enekler. '
-            'Devre skoru eksikse yalnÄ±z maÃ§ geneli seÃ§enekler gÃ¶sterilir.</p>'
+            'Devre skoru eksikse yaln\u0131z ma\u00e7 geneli se\u00e7enekler g\u00f6sterilir.</p>'
             '<p class="muted">Y\u00fczdeler ma\u00e7 \u00f6ncesine aittir. Skor, dakika ve kart bilgileri son g\u00fcncellemeye ba\u011fl\u0131d\u0131r. '
             'Gol \u00fcst\u00fc, tak\u0131m gol\u00fc, KG Var, ma\u00e7 sonucu ve \u00e7ifte \u015fans takip edilir.</p>'
             +follow_data(s,events)+'<div id="fm-cards">'+(''.join(body for _,body in sorted(cards,reverse=True)) if cards else
@@ -329,14 +329,14 @@ def predictions_html(e,p,odds):
     price=p.get("observed_price")
     if price is None: price=board_prices(e,odds).get(pick)
     evidence=f'Harici model, ma\u00e7 sonucu i\u00e7in {label(pick)} se\u00e7ene\u011fine %{v[pick]:.1f} olas\u0131l\u0131k vermi\u015ftir. Di\u011fer sonu\u00e7lar yukar\u0131da g\u00f6sterilmi\u015ftir. Bu alan sa\u011flay\u0131c\u0131n\u0131n ma\u00e7 sonucu \u00f6ng\u00f6r\u00fcs\u00fcd\u00fcr; a\u00e7\u0131k tahmin sayfas\u0131ndaki Ana Model se\u00e7imi yerine kullan\u0131lmaz.'
-    return f'<div class="model-top"><span class="pick">Ma\u00e7 sonucu \u00f6ng\u00f6r\u00fcs\u00fc: {esc(label(pick))} \u00b7 %{v[pick]:.1f}</span><div><span class="muted">{"Kaydedilmi\u015f ma\u00e7 \u00f6ncesi" if p.get("observed_price") is not None else "Kapan\u0131\u015f" if finished(e) else "Son ortak"} oran</span><strong>{fmt(price)}</strong></div></div>{bars}{table(["Model alan\u0131","De\u011fer"],[[esc(k),x] for k,x in extra])}<div class="reason"><h3>Se\u00e7imin a\u00e7\u0131klamas\u0131</h3><p>{esc(evidence)}</p><p>Sa\u011flay\u0131c\u0131, ge\u00e7mi\u015f sonu\u00e7larla kurdu\u011fu Dixon\u2013Coles gol modelini, marj\u0131 ar\u0131nd\u0131r\u0131lm\u0131\u015f piyasa olas\u0131l\u0131\u011f\u0131yla birle\u015ftiriyor. Veri sa\u011flay\u0131c\u0131s\u0131 ma\u00e7 ba\u015f\u0131na de\u011fi\u015fken katk\u0131s\u0131 veya ki\u015fisel gerek\u00e7e sunmuyor; burada yaln\u0131zca a\u00e7\u0131klanm\u0131\u015f model \u00e7\u0131kt\u0131lar\u0131 yorumlan\u0131yor.</p><small>{esc(kind)} \u00b7 Model: {esc(p.get("version"))} \u00b7 Kaynak g\u00fcncellemesi: {esc(time_str(p.get("updated")))} \u00b7 Al\u0131nma: {esc(time_str(p.get("observed")))} \u00b7 Modelin oran kaydÄ±: {esc(time_str(p.get("price_observed_at")))}</small></div>'
+    return f'<div class="model-top"><span class="pick">Ma\u00e7 sonucu \u00f6ng\u00f6r\u00fcs\u00fc: {esc(label(pick))} \u00b7 %{v[pick]:.1f}</span><div><span class="muted">{"Kaydedilmi\u015f ma\u00e7 \u00f6ncesi" if p.get("observed_price") is not None else "Kapan\u0131\u015f" if finished(e) else "Son ortak"} oran</span><strong>{fmt(price)}</strong></div></div>{bars}{table(["Model alan\u0131","De\u011fer"],[[esc(k),x] for k,x in extra])}<div class="reason"><h3>Se\u00e7imin a\u00e7\u0131klamas\u0131</h3><p>{esc(evidence)}</p><p>Sa\u011flay\u0131c\u0131, ge\u00e7mi\u015f sonu\u00e7larla kurdu\u011fu Dixon\u2013Coles gol modelini, marj\u0131 ar\u0131nd\u0131r\u0131lm\u0131\u015f piyasa olas\u0131l\u0131\u011f\u0131yla birle\u015ftiriyor. Veri sa\u011flay\u0131c\u0131s\u0131 ma\u00e7 ba\u015f\u0131na de\u011fi\u015fken katk\u0131s\u0131 veya ki\u015fisel gerek\u00e7e sunmuyor; burada yaln\u0131zca a\u00e7\u0131klanm\u0131\u015f model \u00e7\u0131kt\u0131lar\u0131 yorumlan\u0131yor.</p><small>{esc(kind)} \u00b7 Model: {esc(p.get("version"))} \u00b7 Kaynak g\u00fcncellemesi: {esc(time_str(p.get("updated")))} \u00b7 Al\u0131nma: {esc(time_str(p.get("observed")))} \u00b7 Modelin oran kayd\u0131: {esc(time_str(p.get("price_observed_at")))}</small></div>'
 def odds_html(e,p,odds,official=None,own=None):
     if not odds:return muted("Bu ma\u00e7 i\u00e7in \u00fccretsiz ortak oranlar hen\u00fcz al\u0131nmad\u0131 / bulunamad\u0131.")
     groups=defaultdict(list)
     for r in odds.values():
         market=market_label(r.get("market"),r.get("market_name"))
         period=market_period(quote_period(r))
-        scope={"pre-match":"ma\u00e7 \u00f6ncesi","latest":"son gÃ¶rÃ¼len Â· canlÄ±lÄ±ÄÄ± teyitsiz"}.get(r.get("scope"),"")
+        scope={"pre-match":"ma\u00e7 \u00f6ncesi","latest":"son g\u00f6r\u00fclen \u00b7 canl\u0131l\u0131\u011f\u0131 teyitsiz"}.get(r.get("scope"),"")
         groups[(str(market),str(period)+(" \u00b7 "+scope if scope else ""),str(r.get("line") if r.get("line") is not None else ""),str(r.get("market") or r.get("market_name") or ""))].append(r)
     sections=[]
     for (m,period,line,source_code),rows in sorted(groups.items(),key=lambda g:(0 if g[0][0]=="Ma\u00e7 sonucu" else 1,g[0])):
