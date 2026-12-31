@@ -7,7 +7,8 @@ from pathlib import Path
 from datetime import timedelta
 from api import API, APIError, StopBudget
 from core import *
-from render import build
+from render import build, track_second
+from fm_live_archive import replay
 from model import update_independent
 from official_calls import update_public
 from markets import attach_quotes
@@ -44,6 +45,8 @@ def merge_event(s,r,code=None,season=None):
         if e[k] in (None,""): e[k]=old.get(k,e[k])
     if not e["date"] or not e["home_id"] or not e["away_id"]: return
     e["meta"]={**old.get("meta",{}),**e["meta"]}
+    if e["status"]=="live" and e.get("hs") is not None and e.get("as") is not None:
+        track_second(s,e,now())
     if e["status"] in ("live","finished") and old.get("status") in ("live","finished"):
         for k in ("hs","as","minute"):
             if e.get(k) is None: e[k]=old.get(k)
@@ -544,6 +547,7 @@ def main():
     if not args.render_only:
         token=os.getenv("BZZOIRO_TOKEN")
         if not token: sys.exit("BZZOIRO_TOKEN eksik. GitHub Actions secret olarak tan\u0131mlay\u0131n.")
+        replay(state,track_second)
         state["errors"]=[]
         api=API(token,state,CFG["bootstrap_budget"] if args.bootstrap or not state["matches"] else CFG["run_budget"],CFG["request_budget"])
         api.raw_flags = Counter()

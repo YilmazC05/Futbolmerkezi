@@ -78,15 +78,15 @@ def hybrid_panel(s,e):
 
 def second_half_ready(e):
     if e.get("status")!="live":return False
-    if any(type(e.get(k)) is not int or e[k]<0 for k in ("hs","as","hh","ah")):return False
-    if e["hh"]>e["hs"] or e["ah"]>e["as"]:return False
+    if any(type(e.get(k)) is not int or e[k]<0 for k in ("hs","as")):return False
+    if any(e.get(k) is not None and (type(e[k]) is not int or not 0<=e[k]<=e[v]) for k,v in (("hh","hs"),("ah","as"))):return False
     period = norm(e.get("period") or "")
     if period in ("2","2h","h2","secondhalf","2ndhalf","half2"):
         return e.get("minute") is None or (integer(e.get("minute")) or 0)>=45
     # When period is absent require both a completed half score and a running minute.
-    return not period and 46<=(integer(e.get("minute")) or 0)<=90
+    return not period and e.get("hh") is not None and e.get("ah") is not None and 46<=(integer(e.get("minute")) or 0)<=90
 
-def waiting_options(s,e,all_candidates=False):
+def waiting_options(s,e,all_candidates=False,minimum=70,with_key=False):
     from forecast_archive import instant
     if not all_candidates and not second_half_ready(e):return []
     kick = instant(e.get("date"))
@@ -102,11 +102,11 @@ def waiting_options(s,e,all_candidates=False):
         seen = instant(p.get("observed"))
         if not seen or seen>=kick:continue
         if p.get("kickoff") and instant(p["kickoff"])!=kick:continue
-        items = [p] if source=="call" else bsd_candidates(p) if source=="extra" else p.get("markets",[])
+        items = [p] if source=="call" else bsd_candidates(p,threshold=minimum) if source=="extra" else p.get("markets",[])
         for x in items:
             key = x.get("key","")
             prob = number(x.get("prob"))
-            if prob is None or not 80<prob<=100 or key.count("|")!=3:continue
+            if prob is None or not minimum<=prob<=100 or key.count("|")!=3:continue
             period,market,line,out = key.split("|")
             if period not in ("FT","SH"):continue
             if market in ("ou","teamh","teama"):
@@ -114,13 +114,13 @@ def waiting_options(s,e,all_candidates=False):
             elif market=="btts":
                 if out!="Y":continue
             elif market not in ("1x2","dc"):continue
-            if not all_candidates and market_condition(key,e["hs"],e["as"],e["hh"],e["ah"]) is not False:continue
+            if not all_candidates and market_condition(key,e["hs"],e["as"],e.get("hh"),e.get("ah")) is not False:continue
             if source=="extra" and ("Ana Model",key) in result:continue
             label = market_title(key)
             if market in ("teamh","teama") and line=="0.5":
                 label = ("\u0130kinci yar\u0131 " if period=="SH" else "")+("Ev sahibi" if market=="teamh" else "Deplasman")+" gol atar"
             result[name,key] = (prob,name,label)
-    if all_candidates:return sorted([(*v,k[1]) for k,v in result.items()],reverse=True)
+    if all_candidates or with_key:return sorted([(*v,k[1]) for k,v in result.items()],reverse=True)
     return sorted(result.values(),reverse=True)
 
 def follow_data(s,events):
@@ -170,10 +170,108 @@ def google_panel(s,e):
         '<p class="muted">Son g\u00f6zlem '+rows[0][0]+' \u00b7 T\u00fcrkiye saati \u00b7 Resm\u00ee kapan\u0131\u015f ayr\u0131ca g\u00f6sterilir.</p>'+
         table(["Saat","1","X","2","2,5 \u00dcst","2,5 Alt","KG Var","KG Yok"],rows))
 
+def follow_boxes(options):
+    grouped={}
+    for prob,name,label,key in options:
+        grouped.setdefault(key,[label,[]])[1].append((name,prob))
+    blocks=[]
+    for label,entries in grouped.values():
+        lines=''.join(f'<div><span>{esc(name)}</span><b>%{prob:.2f}</b></div>' for name,prob in entries)
+        blocks.append(f'<article class="fm18-box"><strong>{esc(label)}</strong>{lines}</article>')
+    grid=lambda rows:'<div class="fm18-grid">'+''.join(rows)+'</div>'
+    extra=(f'<details class="fm18-more"><summary>Diğer seçenekler ({len(blocks)-4})</summary>{grid(blocks[4:])}</details>' if len(blocks)>4 else '')
+    return grid(blocks[:4])+extra
+
+def track_second(s,e,at,google=None):
+    """Only called on fresh score observations, never from a page render."""
+    kick=date(e.get("date"))
+    if not kick or not kick<at<=kick+timedelta(hours=4) or not second_half_ready(e):return
+    if not str(e["id"]).isdigit():return
+    group=str(e["id"])+":"+str(round(kick.timestamp()*1000))
+    records=s.get("follow_v1",{}).get(group,{})
+    h,a,hh,ah=(e.get(k) for k in ("hs","as","hh","ah"))
+    m=integer(e.get("minute"))
+    stamp=at.isoformat()
+    for rec in records.values():
+        prior=date(rec["first"][0])
+        if (prior<at and (not rec.get("hit") or at<date(rec["hit"][0]))
+                and market_condition(rec["key"],h,a,hh,ah) is True):
+            rec["hit"]=[stamp,m,h,a]
+    for prob,name,label,key in waiting_options(s,e,True,60):
+        uid=name+"|"+key
+        if market_condition(key,h,a,hh,ah) is not False:continue
+        prior=records.get(uid)
+        if prior and date(prior["first"][0])<=at:continue
+        prices=[]
+        for row in s.get("odds",{}).get(e["id"],{}).values():
+            if row.get("is_live") is not True or row.get("bookmaker_slug")!="consensus":continue
+            if not row.get("period") or normalized_quote(row)!=key:continue
+            when,seen=date(row.get("updated_at")),date(row.get("last_observed_at"))
+            value=number(row.get("decimal_odds"))
+            if (when and seen and kick<when<=seen<=at and at-when<=timedelta(minutes=5)
+                    and value and 1<value<float("inf")):
+                prices.append((when,value))
+        if google is not None:
+            prices=[]
+            tag={"FT|1x2||H":"H","FT|1x2||D":"D","FT|1x2||A":"A",
+                 "FT|ou|2.5|O":"O","FT|btts||Y":"Y"}.get(key)
+            if tag in google:
+                price,ms=google[tag]
+                prices.append((datetime.fromtimestamp(ms/1000,timezone.utc),price))
+        best=max(prices) if prices else None
+        records[uid]=dict(key=key,label=label,model=name,prob=prior["prob"] if prior else prob,first=[stamp,m,h,a],
+                          source="FM18" if google is not None else "GitHub",hit=(prior or {}).get("hit"),
+                          price=best[1] if best else None,price_at=best[0].isoformat() if best else None)
+    if records:s.setdefault("follow_v1",{})[group]=records
+
+def follow_report(s):
+    counts=defaultdict(Counter)
+    recent=[]
+    for group,entries in s.get("follow_v1",{}).items():
+        eid,ms=group.split(":",1)
+        e=s.get("matches",{}).get(eid,{})
+        dt=date(e.get("date"))
+        if not dt or str(round(dt.timestamp()*1000))!=ms:continue
+        for r in entries.values():
+            prob=r["prob"]
+            lower=min(95,int(prob//5)*5)
+            grade_value=market_condition(r["key"],e.get("hs"),e.get("as"),e.get("hh"),e.get("ah")) if finished(e) else None
+            counts[lower,r["model"]][grade_value]+=1
+            recent.append((r["first"][0],eid,r,e,grade_value))
+    if not recent:return muted("Henüz ikinci yarı takip kaydı yok.")
+    summary=[]
+    for (low,model),c in sorted(counts.items()):
+        n=c[True]+c[False]
+        summary.append([esc(model),f"%{low}–{low+5}" if low<95 else "%95+",str(n),str(c[True]),
+                        f"%{100*c[True]/n:.1f}" if n else "—",str(c[None])])
+    detail=[]
+    for stamp,eid,r,e,v in sorted(recent,key=lambda x:x[0],reverse=True)[:100]:
+        _,m,h,a=r["first"]
+        hit=r.get("hit")
+        detail.append([time_str(stamp),esc(e.get("code")),esc(e.get("home"))+" – "+esc(e.get("away")),
+                       esc(r["label"]),esc(r["model"]),f'%{r["prob"]:.2f}',
+                       (str(m)+"′" if m is not None else "2Y")+f" · {h}–{a}",fmt(r.get("price")),
+                       str(hit[1])+"′" if hit and hit[1] is not None else "—",
+                       score(e) if finished(e) else "—","Bekliyor / belirsiz" if v is None else "Doğru" if v else "Yanlış"])
+    return ('<p class="muted">İlk kayıt ve ilk isabet, Google veya GitHub’ın gördüğü anı gösterir. Oran varsa yakın zamanda gözlenen canlı ortalamadır. '
+            'Başarı yalnızca sonucu belirlenen seçeneklerden hesaplanır. Aynı maçta birden fazla kayıt olabilir.</p>'+
+            table(["Model","Dilim","Sonuçlanan","Doğru","Başarı","Açık"],summary)+
+            '<h3>Son 100 kayıt</h3>'+table(["İlk kayıt","Lig","Maç","Seçenek","Model","Olasılık","İlk skor","Oran","İlk isabet","MS","Sonuç"],detail))
+
+FOLLOW_STYLE="""<style>
+.fm18-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:9px;margin-top:12px}
+.fm18-box{min-width:0;border:1px solid var(--line);border-radius:10px;padding:11px;background:#f6fafb;overflow-wrap:anywhere}
+.fm18-box strong{display:block;margin-bottom:7px;color:var(--nav)}
+.fm18-box div{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;justify-content:space-between;font-size:12px;color:#455d65}
+.fm18-box b{font-size:14px;color:#086a60;font-variant-numeric:tabular-nums}
+.fm18-more{margin-top:10px}.fm18-more summary,.fm18-report summary{cursor:pointer;font-weight:700;color:var(--teal)}
+@media(max-width:540px){.fm18-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>"""
+
 def second_half_page(s,events):
     cards=[]
     for e in events:
-        options=waiting_options(s,e)
+        options=waiting_options(s,e,with_key=True)
         if not options:continue
         stats=((s.get("details",{}).get(e["id"],{}).get("stats") or {}).get("stats") or {})
         reds=[]
@@ -187,16 +285,17 @@ def second_half_page(s,events):
         path = quote(str(e["id"]),safe="")
         head = (f'<a href="matches/{path}.html" style="color:inherit;overflow-wrap:anywhere">'
                 f'{esc(e["home"])} {score(e)} {esc(e["away"])}</a>')
-        info = f'<p>{clock_text} \u00b7 \u0130Y {e["hh"]}\u2013{e["ah"]}</p>'
-        rows=[[esc(label),f"<b>%{prob:.2f}</b>",esc(name)] for prob,name,label in options]
-        body = alert+table(["Beklenen","Ma\u00e7 \u00f6ncesi","Model"],rows)
+        half=f'İY {e["hh"]}–{e["ah"]}' if e.get("hh") is not None and e.get("ah") is not None else "Devre skoru bekleniyor"
+        info=f'<p>{clock_text} · {half}</p>'
+        body=alert+follow_boxes(options)
         card = (f'<section class="panel"><div class="section-head"><h2>{head}</h2></div>'
                 f'{info}{body}</section>')
         cards.append((options[0][0],card))
-    return ('<h1>2. Yar\u0131 \u00b7 %80 \u00fczeri</h1><p>Ma\u00e7 \u00f6ncesinde %80\u2019i a\u015fan ve son skorda hen\u00fcz ger\u00e7ekle\u015fmeyen se\u00e7enekler. '
+    return (FOLLOW_STYLE+'<h1>2. Yarı · %70 ve üzeri</h1><p>Maç öncesi olasılığı en az %70 olup son skorda henüz gerçekleşmeyen seçenekler. '
             'Devre skoru eksikse yaln\u0131z ma\u00e7 geneli se\u00e7enekler g\u00f6sterilir.</p>'
             '<p class="muted">Y\u00fczdeler ma\u00e7 \u00f6ncesine aittir. Skor, dakika ve kart bilgileri son g\u00fcncellemeye ba\u011fl\u0131d\u0131r. '
             'Gol \u00fcst\u00fc, tak\u0131m gol\u00fc, KG Var, ma\u00e7 sonucu ve \u00e7ifte \u015fans takip edilir.</p>'
+            +'<details class="panel fm18-report"><summary>Takip geçmişi · %60 ve üzeri</summary>'+follow_report(s)+'</details>'
             +follow_data(s,events)+'<div id="fm-cards">'+(''.join(body for _,body in sorted(cards,reverse=True)) if cards else
               panel("\u015eu anda e\u015fle\u015fen ma\u00e7 yok",muted("Son g\u00fcncellemede t\u00fcm ko\u015fullar\u0131 sa\u011flayan kay\u0131t bulunmad\u0131.")))+'</div>')
 
@@ -306,7 +405,7 @@ def page(title,body,root="./",active="matches",updated="",demo=False):
     return f'''<!doctype html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)} \u00b7 Futbol Merkezi</title><link rel="stylesheet" href="{root}assets/style.css"><style>.pick-line.hybrid{{background:#f6f2ff;border-color:#ded4f5}}.hybrid .pick-label{{color:#624398}}.dual-picks.wide .hybrid{{grid-column:1/-1}}.topbar nav{{flex-wrap:wrap}}@media(max-width:600px){{.topbar nav{{gap:0 12px}}.topbar nav a{{font-size:11px}}}}</style></head><body>
 <header class="topbar"><a class="brand" href="{root}index.html"><span class="mark">FM</span> Futbol Merkezi</a><nav><a class="{"active" if active=="matches" else ""}" href="{root}index.html">Ma\u00e7lar</a><a class="{"active" if active=="second" else ""}" href="{root}second.html">2. Yar\u0131</a><a class="{"active" if active=="performance" else ""}" href="{root}performance.html">Model performans\u0131</a><a class="{"active" if active=="coverage" else ""}" href="{root}coverage.html">Veri kapsam\u0131</a></nav><span class="source">G\u00fcncelleme: {esc(time_str(updated))}</span></header>
 {"<div class='demo'>\u00d6RNEK VER\u0130 \u2014 ger\u00e7ek ma\u00e7 veya tahmin de\u011fildir</div>" if demo else ""}
-<main class="shell">{body}</main><footer>90 dakika sonucu \u00b7 T\u00fcrkiye saati \u00b7 Yaln\u0131zca istatistiksel de\u011ferlendirme. Resm\u00ee lig verisi de\u011fildir. G\u00fcncellemeler gecikebilir.<details><summary style="cursor:pointer;margin-top:8px">Veri kaynaklar\u0131 ve y\u00f6ntem</summary><p>Ana Model tahminleri, ma\u00e7 verileri ve sa\u011flay\u0131c\u0131 olas\u0131l\u0131klar\u0131: <a class="source-link" href="https://sports.bzzoiro.com/" rel="noopener noreferrer" target="_blank">Bzzoiro Sports Data (BSD)</a>. <a class="source-link" href="https://sports.bzzoiro.com/predictions/" rel="noopener noreferrer" target="_blank">Tahmin kayna\u011f\u0131</a> \u00b7 <a class="source-link" href="https://sports.bzzoiro.com/docs/api-license/" rel="noopener noreferrer" target="_blank">Veri lisans\u0131</a>.</p><p>Dixon\u2013Coles, Futbol Merkezi taraf\u0131ndan hesaplanan ba\u011f\u0131ms\u0131z, zaman a\u011f\u0131rl\u0131kl\u0131 Poisson\u2013Dixon\u2013Coles modelidir.</p></details></footer><script src="{root}assets/app.js?v=fm15-31a" defer></script></body></html>'''
+<main class="shell">{body}</main><footer>90 dakika sonucu \u00b7 T\u00fcrkiye saati \u00b7 Yaln\u0131zca istatistiksel de\u011ferlendirme. Resm\u00ee lig verisi de\u011fildir. G\u00fcncellemeler gecikebilir.<details><summary style="cursor:pointer;margin-top:8px">Veri kaynaklar\u0131 ve y\u00f6ntem</summary><p>Ana Model tahminleri, ma\u00e7 verileri ve sa\u011flay\u0131c\u0131 olas\u0131l\u0131klar\u0131: <a class="source-link" href="https://sports.bzzoiro.com/" rel="noopener noreferrer" target="_blank">Bzzoiro Sports Data (BSD)</a>. <a class="source-link" href="https://sports.bzzoiro.com/predictions/" rel="noopener noreferrer" target="_blank">Tahmin kayna\u011f\u0131</a> \u00b7 <a class="source-link" href="https://sports.bzzoiro.com/docs/api-license/" rel="noopener noreferrer" target="_blank">Veri lisans\u0131</a>.</p><p>Dixon\u2013Coles, Futbol Merkezi taraf\u0131ndan hesaplanan ba\u011f\u0131ms\u0131z, zaman a\u011f\u0131rl\u0131kl\u0131 Poisson\u2013Dixon\u2013Coles modelidir.</p></details></footer><script src="{root}assets/app.js?v=fm18-70a" defer></script></body></html>'''
 def board_prices(e, odds):
     if e["status"] == "live":
         return {}
