@@ -1,0 +1,118 @@
+name: BSD - Deneysel aktarim
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: FM4 onbellegini sadece oku
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache-data/state.enc
+          key: bsd-export-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: football-state-v2-
+          fail-on-cache-miss: true
+      - name: Bitmis maclari dogrula ve sifrele
+        shell: bash
+        env:
+          STATE_PASS: ${{ secrets.STATE_KEY }}
+          EXPORT_PASS: ${{ secrets.BSD_EXPORT_PASS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import datetime as dt
+          import gzip, hashlib, hmac, io, json, os, subprocess, sys, zipfile
+          from pathlib import Path
+
+          state = Path(".state/state.json")
+          cache = Path(".cache-data/state.enc")
+          baseline = Path(".state/before.json")
+          magic = b"FM3:"
+          minimum = {"matches":23742, "own_picks":265, "picks":3667, "official_calls":1}
+          def check(raw):
+              obj = json.loads(raw)
+              for k in (*minimum, "odds", "details", "teams", "leagues", "seasons", "stamps", "standings"):
+                  if not isinstance(obj.get(k),dict) or len(obj[k]) < minimum.get(k,0):
+                      raise ValueError(k)
+              if not obj["leagues"] or not obj["seasons"]:
+                  raise ValueError("empty")
+              for eid,e in obj["matches"].items():
+                  if str(e["id"]) != eid:
+                      raise ValueError("match")
+              when = dt.datetime.fromisoformat(obj["synced"])
+              if not when.tzinfo: raise ValueError("timestamp")
+              return obj
+
+          def crypt(data, decrypt=False, slot="STATE_PASS"):
+              args=["openssl","enc","-aes-256-cbc","-pbkdf2","-iter","200000","-pass","env:"+slot]
+              args += ["-d"] if decrypt else ["-salt"]
+              return subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
+
+          def tag(body, slot="STATE_PASS"):
+              key=hashlib.pbkdf2_hmac("sha256",os.environ[slot].encode(),b"FM-state-auth-"+body[:16],200000)
+              return hmac.digest(key,(b"FM4:" if slot=="STATE_PASS" else b"")+body,"sha256")
+
+          def decode(data):
+              if data.startswith(b"FM4:"):
+                  # Never try the API token on a migrated packet.
+                  body=data[36:]
+                  if not os.getenv("STATE_PASS") or not hmac.compare_digest(data[4:36],tag(body,"STATE_PASS")):
+                      raise ValueError("FM4 authentication")
+                  raw=gzip.decompress(crypt(body,True,"STATE_PASS"))
+              else: raise ValueError("FM4 only")
+              return raw,check(raw)
+
+          import tempfile
+          password=os.environ.pop("EXPORT_PASS","")
+          if (len(password.strip())<24 or password==os.getenv("STATE_PASS")
+              or any(c in password for c in "\r\n\0")):
+              sys.exit("Set a distinct, single-line BSD_EXPORT_PASS of at least 24 characters")
+          try:
+              _,db=decode(cache.read_bytes())
+          except Exception:
+              sys.exit("FM4 verification failed")
+          finally:
+              os.environ.pop("STATE_PASS",None)
+          fields="id date code season league_id league_name home_id away_id home away status hs as hh ah".split()
+          rows=[]
+          missing=0
+          for m in db["matches"].values():
+              if m.get("status")!="finished": continue
+              row={k:m.get(k) for k in fields}
+              if any(isinstance(v,(dict,list)) for v in row.values()):
+                  sys.exit("Unexpected match field")
+              if any(type(row[k]) is not int or row[k]<0 for k in ("hs","as")):
+                  missing+=1
+              meta=m.get("meta") or {}
+              row["extra_time_recorded"]=meta.get("extra_time_score") is not None
+              row["penalties_recorded"]=meta.get("penalty_shootout") is not None
+              rows.append(row)
+          if not rows: sys.exit("No finished matches")
+          data=dict(schema=1,source="BSD",synced=db["synced"],count=len(rows),
+                    missing_ft=missing,matches=rows)
+          raw=json.dumps(data,ensure_ascii=False,allow_nan=False).encode()
+          with tempfile.TemporaryDirectory() as home:
+              cmd=["gpg","--no-options","--homedir",home,"--batch","--no-tty",
+                   "--pinentry-mode","loopback","--passphrase-fd","0","--no-symkey-cache"]
+              def run(args,body=b""):
+                  return subprocess.run(cmd+args,input=password.encode()+b"\n"+body,
+                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
+              encrypted=run(["--symmetric","--cipher-algo","AES256","--s2k-count","65011712",
+                             "--output","-"],raw)
+              if run(["--decrypt"],encrypted)!=raw: sys.exit("Verification failed")
+          Path("bsd-matches.json.gpg").write_bytes(encrypted)
+          print("Finished:",len(rows),"Missing FT:",missing)
+          PY
+      - name: Sadece sifreli dosyayi yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: BSD-${{ github.run_id }}-${{ github.run_attempt }}
+          path: bsd-matches.json.gpg
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
