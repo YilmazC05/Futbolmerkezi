@@ -246,7 +246,7 @@ jobs:
           cmp -s .state/before.json .state/state.json
           test -s site/second.html
           echo "Sadece yayın tamamlandı. Arşiv ve veri zamanı korundu."
-      - name: Google pre-match import (read only)
+      - name: Google pre-match and live import (read only)
         if: env.FM_RENDER_ONLY == 'no'
         env:
           FM_BRIDGE_URL: ${{ secrets.FM_BRIDGE_URL }}
@@ -327,9 +327,13 @@ jobs:
               try:
                   payload=pull(url,key)
                   state=json.loads(path.read_bytes())
-                  stats=merge(state,payload,int(time.time()*1000))
+                  from fm_live_archive import merge_live
+                  received=int(time.time()*1000)
+                  stats=merge(state,payload,received)
+                  live=merge_live(state,payload,received)
+                  print('FM_LIVE',json.dumps(live))
                   stats.update(bytes=int(payload['bytes']),malformed=int(payload['malformed']))
-                  if stats['new']:
+                  if stats['new'] or live['new17'] or live['new18']:
                       tmp=path.with_suffix('.bridge')
                       tmp.write_text(json.dumps(state,ensure_ascii=False,separators=(',',':')))
                       tmp.replace(path)

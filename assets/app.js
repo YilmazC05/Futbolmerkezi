@@ -141,13 +141,14 @@
       if(market==="btts")return !h||!a;
       return (market==="1x2"||market==="dc")&&!out.includes(h>a?"H":a>h?"A":"D");
     }
+    const expanded=new Set();
     function redraw(now,failed=false){
       if(!cards)return;
       const list=[];
       for(const [id,e] of candidates){
         const r=targets.get(id).item;
         if(!r||r.phase!=="LIVE"||r.halfNo!==2||now-e.kick>14400000)continue;
-        const opts=e.choices.filter(o=>pending(o[3],r));
+        const opts=e.choices.filter(o=>o[0]>=70&&pending(o[3],r));
         if(!opts.length)continue;
         const card=node("section",null,"panel"),head=node("div",null,"section-head"),title=node("h2");
         const a=node("a",e.home+" "+r.h+" \u2013 "+r.a+" "+e.away);
@@ -157,15 +158,26 @@
         msg+=r.at?" \u00b7 "+time(r.at):" \u00b7 Son yay\u0131n";
         card.append(node("p",msg));
         if(e.reds.length)card.append(node("p",e.reds.join(" \u00b7 ")+" \u00b7 Son yay\u0131n"));
-        const table=node("table"),tr=node("tr");
-        for(const label of ["Beklenen","Ma\u00e7 \u00f6ncesi","Model"])tr.append(node("th",label));
-        table.append(tr);
-        for(const [prob,name,label] of opts){
-          const row=node("tr");
-          for(const v of [label,"%"+prob.toFixed(2),name])row.append(node("td",v));
-          table.append(row);
+        const grid=node("div",null,"fm18-grid"),boxes=new Map();
+        for(const [prob,name,label,key] of opts){
+          if(!boxes.has(key)){
+            const box=node("article",null,"fm18-box");
+            box.append(node("strong",label));boxes.set(key,box);
+          }
+          const line=node("div");
+          line.append(node("span",name),node("b","%"+prob.toFixed(2)));
+          boxes.get(key).append(line);
         }
-        const wrap=node("div");wrap.style.overflowX="auto";wrap.append(table);card.append(wrap);
+        const items=[...boxes.values()];
+        grid.append(...items.slice(0,4));card.append(grid);
+        if(items.length>4){
+          const more=node("details",null,"fm18-more"),rest=node("div",null,"fm18-grid");
+          rest.append(...items.slice(4));
+          more.append(node("summary","Diğer seçenekler ("+(items.length-4)+")"),rest);
+          more.open=expanded.has(id);
+          more.addEventListener("toggle",()=>{if(more.isConnected)more.open?expanded.add(id):expanded.delete(id);});
+          card.append(more);
+        }
         list.push([opts[0][0],card]);
       }
       if(list.length)cards.replaceChildren(...list.sort((a,b)=>b[0]-a[0]).map(x=>x[1]));
