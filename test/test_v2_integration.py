@@ -308,7 +308,7 @@ class OfflinePipeline(unittest.TestCase):
         api=API("synthetic",s)
         rows=[dict(BASE,outcome=x,closing_decimal_odds=3,closing_at=e["date"])
               for x in ("HOME","DRAW","AWAY")]
-        with patch("sync.now",return_value=T),patch.object(api,"pages",return_value=rows) as pages:
+                with patch("sync.now",return_value=T),patch.object(api,"get",return_value={"results":rows,"next":None}) as pages:
             sync.priority_odds(s,api,e["season"])
             self.assertEqual(len(snapshot(s["odds"]["99"],T-9*H,mode="close")),3)
             s["stamps"].clear()
