@@ -10,7 +10,7 @@ jobs:
     steps:
       - name: Dört kapanış sorgusu
         env:
-          BSD_KEY: ${{ secrets.BZZOIRO_TOKEN }}
+          BSD_KEY: ${{ secrets.BSD_API_TOKEN }}
         run: |
           python3 - <<'PY'
           import os, json, math, time, http.client
