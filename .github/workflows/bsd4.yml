@@ -1,0 +1,85 @@
+name: BSD - Bet365 ve konsensus kontrolu
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  kontrol:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Dört kapanış sorgusu
+        env:
+          BSD_KEY: ${{ secrets.BZZOIRO_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, json, math, time, http.client
+          from datetime import datetime, timezone
+          key = os.environ.pop("BSD_KEY", "").strip()
+          if not key:
+              raise SystemExit("BZZOIRO_TOKEN bulunamadı. İstek gönderilmedi.")
+          def valid_price(v):
+              try:
+                  return math.isfinite(float(v)) and float(v) > 1
+              except (ValueError, TypeError, OverflowError):
+                  return False
+          def valid_time(v):
+              try:
+                  dt = datetime.fromisoformat(str(v).replace("Z","+00:00"))
+                  return dt.tzinfo is not None and dt <= datetime.now(timezone.utc)
+              except (ValueError, OverflowError):
+                  return False
+          def inspect(data, eid, book):
+              rows = data if isinstance(data,list) else data["results"]
+              if not isinstance(rows,list):
+                  raise ValueError()
+              partial = isinstance(data,dict) and bool(data.get("next"))
+              pairs, strict, prices, times = set(), set(), set(), set()
+              nulls = live = other = missing = rejected = 0
+              for r in rows:
+                  event = r.get("event_id",r.get("event"))
+                  if isinstance(event,dict):
+                      event = event.get("id")
+                  period = str(r.get("period") or "").lower().replace("-","").replace(" ","")
+                  o = str(r.get("outcome")).upper()
+                  if (str(event) != eid or r.get("bookmaker_slug") != book or
+                      str(r.get("market")).lower() != "1x2" or
+                      period not in ("","ft","fulltime","match") or
+                      o not in ("HOME","DRAW","AWAY")):
+                      rejected += 1
+                      continue
+                  flag = r.get("is_live")
+                  if "is_live" not in r: missing += 1
+                  elif flag is None: nulls += 1
+                  elif flag is True: live += 1
+                  elif flag is not False: other += 1
+                  p = valid_price(r.get("closing_decimal_odds"))
+                  t = valid_time(r.get("closing_at"))
+                  if p: prices.add(o)
+                  if t: times.add(o)
+                  if p and t:
+                      pairs.add(o)
+                      if flag is False: strict.add(o)
+              return (f"rows={len(rows)} partial={partial} excluded={rejected} "
+                      f"price={len(prices)} time={len(times)} pairs={len(pairs)}/3 "
+                      f"pairs_false={len(strict)}/3 null={nulls} absent={missing} live={live} other={other}")
+          for eid in ("209713","209711"):
+              for book in ("consensus","bet365"):
+                  conn = http.client.HTTPSConnection("sports.bzzoiro.com",timeout=20)
+                  tag = f"BSD4 {eid} {book}"
+                  try:
+                      path = f"/api/v2/odds/?event_id={eid}&market=1x2&is_live=false&bookmaker_slug={book}&limit=200"
+                      conn.request("GET",path,headers={"Authorization":"Token "+key,"Accept":"application/json"})
+                      resp = conn.getresponse()
+                      if resp.status != 200:
+                          print(tag,"HTTP",resp.status)
+                          if resp.status in (401,402,403,429):
+                              raise SystemExit("Erişim veya kota nedeniyle durdu.")
+                      else:
+                          print(tag,inspect(json.loads(resp.read(2000000)),eid,book))
+                  except Exception as exc:
+                      print(tag,"belirsiz",type(exc).__name__)
+                  finally:
+                      conn.close()
+                  time.sleep(1)
+          PY
