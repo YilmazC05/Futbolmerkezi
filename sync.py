@@ -18,6 +18,8 @@ ROOT=Path(__file__).parent
 CFG=json.loads((ROOT/"config.json").read_text())
 STATE=ROOT/".state"/"state.json"
 
+DIAG_CLOSING_IDS = {"209713", "209711"}
+
 def fresh(s): return {"matches":{},"picks":{},"odds":{},"details":{},"teams":{},"standings":{},"leagues":{},"seasons":{},"stamps":{},"errors":[],"official_calls":{},"own_picks":{}}
 def save(state):
     STATE.parent.mkdir(exist_ok=True)
@@ -110,6 +112,94 @@ def google_pre(s,e,at):
         return True
     return False
 
+
+def _closing_diag(eid, rows, kick, seen, status="complete"):
+    from odds_snapshot import valid_period, price
+    from markets import normalized_quote
+    stats = Counter(valid_pairs=0, eligible_ok=0)
+    for r in rows:
+        if norm(r.get("market")) != "1x2":
+            continue
+        stats["rows_1x2"] += 1
+        if (r.get("bookmaker_slug") or "consensus") != "consensus":
+            stats["rej_other_book"] += 1
+            continue
+        if not valid_period(r):
+            stats["rej_period_invalid"] += 1
+            continue
+        if normalized_quote(r) not in RESULTS:
+            stats["rej_unknown_outcome"] += 1
+            continue
+        cp = price(r.get("closing_decimal_odds"))
+        ct = instant(r.get("closing_at"))
+        stats["has_price"] += int(r.get("closing_decimal_odds") is not None)
+        stats["has_time"] += int(r.get("closing_at") is not None)
+        flag = r.get("is_live")
+        kind = ("absent" if "is_live" not in r else "null" if flag is None
+                else "false" if flag is False else "true" if flag is True else "other")
+        stats["live_" + kind] += 1
+        if cp is None:
+            stats["invalid_price"] += 1
+        if not ct:
+            stats["invalid_time"] += 1
+        elif ct > min(kick, seen):
+            stats["late_time"] += 1
+        if cp is not None and ct and ct <= min(kick, seen):
+            stats["valid_pairs"] += 1
+            stats["pairs_live_" + kind] += 1
+            if flag is False:
+                stats["eligible_ok"] += 1
+    print("FM_CLOSING_DIAG", eid, status, json.dumps(dict(stats), sort_keys=True))
+    return stats
+
+
+def diagnose_two_closings(s, api):
+    """Explicit call only. No archive writes, no retry stamps. API usage is metered."""
+    original = api.run_budget
+    for eid in sorted(DIAG_CLOSING_IDS):
+        event = s["matches"].get(eid, {})
+        kick = instant(event.get("date"))
+        if not kick or event.get("status") != "finished":
+            print("FM_CLOSING_DIAG", eid, "skipped")
+            continue
+        if api.used >= original or api.state["quota"]["used"] >= api.daily_budget:
+            raise StopBudget("Diagnostic budget exhausted")
+        api.run_budget = api.used + 1
+        rows = []
+        try:
+            rows.extend(api.pages("odds/", event_id=eid, bookmaker_slug="consensus", cursor=""))
+            status = ("partial" if api._last_page_missing else
+                      "complete" if rows else "empty")
+        except StopBudget as exc:
+            if ("429" in str(exc) or api.used >= original or
+                    api.state["quota"]["used"] >= api.daily_budget or api.used < api.run_budget):
+                raise
+            status = "partial_or_transport_error"
+        except APIError as exc:
+            if str(exc).startswith("401"):
+                raise
+            status = "api_error"
+        finally:
+            api.run_budget = original
+        _closing_diag(eid, rows, kick, now(), status)
+
+
+def _can_retry_closing(s, fail_key, at):
+    meta = s["stamps"].get(fail_key)
+    if not isinstance(meta, dict):
+        return True
+    if int(meta.get("count", 0)) >= 3:
+        return False
+    last = date(meta.get("last_at"))
+    return not last or (at - last).total_seconds() >= 3600
+
+
+def _record_retry_fail(s, fail_key, at):
+    meta = s["stamps"].get(fail_key)
+    count = int(meta.get("count", 0)) if isinstance(meta, dict) else 0
+    s["stamps"][fail_key] = {"count": count + 1, "last_at": at.isoformat()}
+
+
 def fetch_odds(s, api, e, ttl, retry=False):
     eid = e["id"]
     kick = instant(e["date"])
@@ -126,14 +216,29 @@ def fetch_odds(s, api, e, ttl, retry=False):
 
     if retry:
         key = "closing_retry:" + eid + ":" + kick.isoformat()
+        fail_key = "closing_retry_fail:" + eid + ":" + kick.isoformat()
         if key in s["stamps"]:
             return
-        stamp(s,key)  # one attempt even on a partial page or provider error
+        if not _can_retry_closing(s, fail_key, now()):
+            return
+        before = api.used
         try:
             rows = read()
+        except StopBudget:
+            if api.used > before:
+                _record_retry_fail(s, fail_key, now())
+            raise
         except APIError as exc:
-            if str(exc).startswith("401"):raise
+            if api.used > before:
+                _record_retry_fail(s, fail_key, now())
+            if str(exc).startswith("401"):
+                raise
             s["errors"].append(str(exc))
+            return
+        if getattr(api, "_last_page_missing", True) or not rows:
+            _record_retry_fail(s, fail_key, now())
+            print("FM_CLOSING_RETRY", eid,
+                  "partial" if getattr(api, "_last_page_missing", True) else "empty")
             return
         ok = True
     else:
@@ -150,6 +255,8 @@ def fetch_odds(s, api, e, ttl, retry=False):
     if not ok or not rows:
         return
     seen = now()
+    if retry and eid in DIAG_CLOSING_IDS:
+        _closing_diag(eid, rows, kick, seen)
     store = s["odds"].setdefault(eid,{})
     requested = scope == "pre-match" and args.get("is_live") == "false"
     if requested and e["status"] == "upcoming":
@@ -163,6 +270,15 @@ def fetch_odds(s, api, e, ttl, retry=False):
                     if row.get("_filtered_nonlive") is not True:
                         counts["filter_unconfirmed"] += 1
     update_odds(store,rows,seen.isoformat(),e,requested_nonlive=requested)
+    if retry:
+        quotes = snapshot(store, kick, mode="close")
+        found = sum(k in quotes for k in RESULTS)
+        print("FM_CLOSING_RETRY", eid, "response=complete", f"verified={found}/3")
+        if found == len(RESULTS):
+            stamp(s, key)
+            s["stamps"].pop(fail_key, None)
+        else:
+            _record_retry_fail(s, fail_key, now())
     p = s["picks"].get(eid)
     if p and p.get("kind") == "observed" and e["status"] == "upcoming" and seen < kick:
         quote = snapshot(store,kick,seen).get("FT|1x2||" + p["pick"])
@@ -593,3 +709,4 @@ def main():
     print(f"HTML {perf_counter()-started:.2f}s")
     print(f"{len(state['matches'])} ma\u00e7; {len(state['picks'])} sa\u011flay\u0131c\u0131 tahmini; {len(state['details'])} detay kayd\u0131.")
 if __name__=="__main__": main()
+

@@ -308,14 +308,13 @@ class OfflinePipeline(unittest.TestCase):
         api=API("synthetic",s)
         rows=[dict(BASE,outcome=x,closing_decimal_odds=3,closing_at=e["date"])
               for x in ("HOME","DRAW","AWAY")]
-        with patch("sync.now",return_value=T),patch.object(api,"pages",return_value=rows) as pages:
+        with patch("sync.now",return_value=T),patch.object(api,"get",return_value={"results":rows,"next":None}) as pages:
             sync.priority_odds(s,api,e["season"])
             self.assertEqual(len(snapshot(s["odds"]["99"],T-9*H,mode="close")),3)
             s["stamps"].clear()
             sync.priority_odds(s,api,e["season"])
             pages.assert_called_once()
             self.assertNotIn("is_live",pages.call_args.kwargs)
-
     def test_different_books_not_merged(self):
         rows=[dict(BASE,outcome=o,bookmaker_slug=b) for o,b in zip(("HOME","DRAW","AWAY"),("a","a","b"))]
         s,e=fixture()
