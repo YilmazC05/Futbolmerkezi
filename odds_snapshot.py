@@ -27,6 +27,21 @@ def eligible(r):
 
 
 def closing(r, kick):
+    if r.get("scope") == "filtered_close":
+        # Separate provider closing records never participate in pre-match prices.
+        x = r.get("close_snapshot") or {}
+        book = r.get("bookmaker_slug")
+        if (not kick or instant(x.get("kickoff")) != kick
+                or x.get("source") != "bsd_filtered_close"
+                or r.get("close_filter_verified") is not True
+                or book not in ("consensus", "bet365") or "is_live" not in r
+                or not (r["is_live"] is False or (book == "consensus" and r["is_live"] is None))
+                or not valid_period(r) or normalized_quote(r) not in RESULTS):
+            return None
+        at, learned = instant(x.get("at")), instant(x.get("learned"))
+        if at and learned and at <= kick <= learned and price(x.get("price")):
+            return x
+        return None
     if not kick or not eligible(r) or r.get("scope") not in ("pre-match", "latest"):
         return None
     options = []
@@ -140,3 +155,4 @@ def snapshot(rows, kick, cutoff=None, mode="pre", book="consensus"):
         if k and (k not in out or t > instant(out[k]["at"])):
             out[k] = dict(x, price=price(x["price"]), age_seconds=(cutoff-t).total_seconds())
     return out
+

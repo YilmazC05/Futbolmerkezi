@@ -219,9 +219,12 @@ class Budgets(unittest.TestCase):
         s["matches"]={"99":e}
         api=API("fake",s)
         read.side_effect=lambda *a,**k:io.BytesIO(b'{"results":[],"next":"odds/"}')
-        sync.priority_odds(s,api,e["season"])
-        sync.priority_odds(s,api,e["season"])
-        self.assertEqual((api.used,read.call_count,s["quota"]["used"],api.run_budget),(5,5,5,110))
+        # Each book has its own cooldown. Both share five HTTP requests per run.
+        for expected in (5,10,10):
+            sync.priority_odds(s,api,e["season"])
+            self.assertEqual((api.used,read.call_count,s["quota"]["used"],api.run_budget),
+                             (expected,expected,expected,110))
+            self.assertNotIn("99",s["odds"])
 
     @patch("api.time.sleep")
     @patch("api.urllib.request.urlopen",side_effect=TimeoutError)
@@ -298,23 +301,80 @@ class OfflinePipeline(unittest.TestCase):
             self.assertEqual(len(current(reloaded,e)["prices_1x2"]),3)
             sync.build(reloaded,sync.CFG,Path(tmp)/"site")
             page=(Path(tmp)/"site/matches/99.html").read_text()
-            for value in ("Kilitli","Geç kayıt","Oran yaşı","Veri kesimi"):
+            for value in ("Kilitli","Ge\u00e7 kay\u0131t","Oran ya\u015f\u0131","Veri kesimi"):
                 self.assertIn(value,page)
 
     def test_retry_only_for_missing(self):
         s,e=fixture()
         s["matches"]={"99":e}
-        e.update(status="finished",date=(T-9*H).isoformat())
+        kick=T-72*H
+        e.update(status="finished",date=kick.isoformat())
         api=API("synthetic",s)
-        rows=[dict(BASE,outcome=x,closing_decimal_odds=3,closing_at=e["date"])
-              for x in ("HOME","DRAW","AWAY")]
-        with patch("sync.now",return_value=T),patch.object(api,"get",return_value={"results":rows,"next":None}) as pages:
+        legacy="closing_retry:99:"+kick.isoformat()
+        s["stamps"][legacy]=T.isoformat()
+
+        def response(path,**kw):
+            self.assertEqual(kw["is_live"],"false")
+            self.assertEqual(kw["market"],"1x2")
+            b=kw["bookmaker_slug"]
+            return [dict(BASE,event_id=99,bookmaker_slug=b,outcome=x,
+                         is_live=None if b=="consensus" else False,
+                         closing_decimal_odds=3 if b=="consensus" else 4,
+                         closing_at=e["date"]) for x in ("HOME","DRAW","AWAY")]
+
+        with patch("sync.now",return_value=T),patch.object(api,"get",side_effect=response) as get:
             sync.priority_odds(s,api,e["season"])
-            self.assertEqual(len(snapshot(s["odds"]["99"],T-9*H,mode="close")),3)
+            self.assertIn(legacy,s["stamps"])
+            store=s["odds"]["99"]
+            for b,v in (("consensus",3),("bet365",4)):
+                quotes=snapshot(store,kick,mode="close",book=b)
+                self.assertEqual([quotes[k]["price"] for k in RESULTS],[v]*3)
+                self.assertFalse(snapshot(store,kick,book=b))
+                self.assertFalse(snapshot(store,kick+H,mode="close",book=b))
             s["stamps"].clear()
             sync.priority_odds(s,api,e["season"])
-            pages.assert_called_once()
-            self.assertNotIn("is_live",pages.call_args.kwargs)
+            self.assertEqual(get.call_count,2)
+
+    def test_close_invalid_and_cooldown(self):
+        s,e=fixture()
+        s["matches"]={"99":e}
+        kick=T-9*H
+        e.update(status="finished",date=kick.isoformat())
+        api=API("synthetic",s)
+
+        def response(path,**kw):
+            b=kw["bookmaker_slug"]
+            row=dict(BASE,event_id=99,bookmaker_slug=b,closing_decimal_odds=3,
+                     closing_at=e["date"])
+            missing=dict(row)
+            del missing["is_live"]
+            return [missing,dict(row,is_live=True),dict(row,event_id=100),
+                    dict(row,closing_at=T.isoformat()),dict(row,period="HT"),
+                    dict(row,bookmaker_slug="other"),dict(row,closing_decimal_odds=1),
+                    dict(row,is_live=None if b=="bet365" else True)]
+
+        with patch("sync.now") as clock,patch.object(api,"get",side_effect=response) as get:
+            for minutes,calls in ((0,2),(59,2),(60,4),(120,6),(180,6)):
+                clock.return_value=T+timedelta(minutes=minutes)
+                sync.priority_odds(s,api,e["season"])
+                self.assertEqual(get.call_count,calls)
+                self.assertNotIn("99",s["odds"])
+
+    def test_close_partial_page(self):
+        s,e=fixture()
+        s["matches"]={"99":e}
+        e.update(status="finished",date=(T-9*H).isoformat())
+        api=API("synthetic",s)
+        def response(path,**kw):
+            if not kw:
+                return None
+            row=dict(BASE,event_id=99,bookmaker_slug=kw["bookmaker_slug"],
+                     closing_decimal_odds=3,closing_at=e["date"])
+            return {"results":[row],"next":"odds/?event_id=99&is_live=false"}
+        with patch("sync.now",return_value=T),patch.object(api,"get",side_effect=response):
+            sync.priority_odds(s,api,e["season"])
+            self.assertNotIn("99",s["odds"])
+
     def test_different_books_not_merged(self):
         rows=[dict(BASE,outcome=o,bookmaker_slug=b) for o,b in zip(("HOME","DRAW","AWAY"),("a","a","b"))]
         s,e=fixture()

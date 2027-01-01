@@ -200,6 +200,85 @@ def _record_retry_fail(s, fail_key, at):
     s["stamps"][fail_key] = {"count": count + 1, "last_at": at.isoformat()}
 
 
+CLOSE_BOOKS = ("consensus", "bet365")
+
+
+def _closing_v2(s, api, e, kick, book):
+    from core import odds_projection
+    from markets import normalized_quote
+    from odds_snapshot import closing, price, valid_period
+
+    eid = e["id"]
+    prefix = f"closing_v2:{eid}:{kick.isoformat()}:{book}"
+    failed = prefix + ":fail"
+    if not _can_retry_closing(s, failed, now()):
+        return
+    before = api.used
+    try:
+        rows = list(api.pages("odds/", event_id=eid, bookmaker_slug=book,
+                              market="1x2", is_live="false", cursor=""))
+    except (APIError, StopBudget) as exc:
+        if api.used > before:
+            _record_retry_fail(s, failed, now())
+        print("FM_CLOSING_RETRY", eid, book, type(exc).__name__)
+        if isinstance(exc, StopBudget) or str(exc).startswith("401"):
+            raise
+        s["errors"].append(str(exc))
+        return
+    seen = now()
+    if getattr(api, "_last_page_missing", True) or not rows:
+        _record_retry_fail(s, failed, seen)
+        print("FM_CLOSING_RETRY", eid, book,
+              "partial" if getattr(api, "_last_page_missing", True) else "empty")
+        return
+
+    # Write only validated closing points. Never replace a pre-match or live row.
+    stage = {}
+    rejects = Counter()
+    for row in rows:
+        event = row.get("event_id", row.get("event"))
+        if isinstance(event, dict):
+            event = event.get("id")
+        outcome = normalized_quote(row)
+        if (str(event) != eid or row.get("bookmaker_slug") != book
+                or row.get("_filtered_nonlive") is not True
+                or not valid_period(row) or outcome not in RESULTS):
+            rejects["identity_or_filter"] += 1
+            continue
+        if "is_live" not in row or not (row["is_live"] is False or
+                (book == "consensus" and row["is_live"] is None)):
+            rejects["live_flag"] += 1
+            continue
+        value = price(row.get("closing_decimal_odds"))
+        at = instant(row.get("closing_at"))
+        if not at or not value or at > kick or at > seen:
+            rejects["price_or_time"] += 1
+            continue
+        k = f"close_v2|{book}|{kick.isoformat()}|{outcome}"
+        point = dict(price=value, at=at.isoformat(), learned=seen.isoformat(),
+                     kickoff=kick.isoformat(), source="bsd_filtered_close")
+        p = odds_projection(dict(market="1x2", period="FT", outcome=row["outcome"],
+            scope="filtered_close", bookmaker_slug=book, is_live=row["is_live"],
+            closing_decimal_odds=value, closing_at=point["at"]))
+        p.update(close_snapshot=point, last_observed_at=seen.isoformat(),
+                 history=[], close_filter_verified=True)
+        old = stage.get(k) or s["odds"].get(eid, {}).get(k, {})
+        prior = closing(old, kick)
+        if not prior or instant(prior["at"]) < at:
+            stage[k] = p
+    if stage:
+        s["odds"].setdefault(eid, {}).update(stage)
+    quotes = snapshot(s["odds"].get(eid, {}), kick, mode="close", book=book)
+    found = sum(k in quotes for k in RESULTS)
+    print("FM_CLOSING_RETRY", eid, book, "response=complete",
+          f"verified={found}/3", "rejected=" + json.dumps(dict(rejects), sort_keys=True))
+    if found == len(RESULTS):
+        stamp(s, prefix)
+        s["stamps"].pop(failed, None)
+    else:
+        _record_retry_fail(s, failed, seen)
+
+
 def fetch_odds(s, api, e, ttl, retry=False):
     eid = e["id"]
     kick = instant(e["date"])
@@ -214,49 +293,19 @@ def fetch_odds(s, api, e, ttl, retry=False):
     def read():
         return [dict(r, scope=scope) for r in api.pages("odds/", **args)]
 
-    if retry:
-        key = "closing_retry:" + eid + ":" + kick.isoformat()
-        fail_key = "closing_retry_fail:" + eid + ":" + kick.isoformat()
-        if key in s["stamps"]:
-            return
-        if not _can_retry_closing(s, fail_key, now()):
-            return
-        before = api.used
-        try:
-            rows = read()
-        except StopBudget:
-            if api.used > before:
-                _record_retry_fail(s, fail_key, now())
-            raise
-        except APIError as exc:
-            if api.used > before:
-                _record_retry_fail(s, fail_key, now())
-            if str(exc).startswith("401"):
-                raise
-            s["errors"].append(str(exc))
-            return
-        if getattr(api, "_last_page_missing", True) or not rows:
-            _record_retry_fail(s, fail_key, now())
-            print("FM_CLOSING_RETRY", eid,
-                  "partial" if getattr(api, "_last_page_missing", True) else "empty")
-            return
-        ok = True
-    else:
-        if due(s,key,ttl) and google_pre(s,e,now()):
-            print("FM_GOOGLE_SKIP",eid)
-            store=s["odds"][eid]
-            p=s["picks"].get(eid)
-            check=now()
-            if p and p.get("kind")=="observed" and check<kick:
-                q=snapshot(store,kick,check).get("FT|1x2||"+p["pick"])
-                if q:p.update(observed_price=q["price"],price_observed_at=q["at"])
-            return
-        ok, rows = attempt(s,key,read,ttl)
+    if due(s,key,ttl) and google_pre(s,e,now()):
+        print("FM_GOOGLE_SKIP",eid)
+        store=s["odds"][eid]
+        p=s["picks"].get(eid)
+        check=now()
+        if p and p.get("kind")=="observed" and check<kick:
+            q=snapshot(store,kick,check).get("FT|1x2||"+p["pick"])
+            if q:p.update(observed_price=q["price"],price_observed_at=q["at"])
+        return
+    ok, rows = attempt(s,key,read,ttl)
     if not ok or not rows:
         return
     seen = now()
-    if retry and eid in DIAG_CLOSING_IDS:
-        _closing_diag(eid, rows, kick, seen)
     store = s["odds"].setdefault(eid,{})
     requested = scope == "pre-match" and args.get("is_live") == "false"
     if requested and e["status"] == "upcoming":
@@ -270,15 +319,6 @@ def fetch_odds(s, api, e, ttl, retry=False):
                     if row.get("_filtered_nonlive") is not True:
                         counts["filter_unconfirmed"] += 1
     update_odds(store,rows,seen.isoformat(),e,requested_nonlive=requested)
-    if retry:
-        quotes = snapshot(store, kick, mode="close")
-        found = sum(k in quotes for k in RESULTS)
-        print("FM_CLOSING_RETRY", eid, "response=complete", f"verified={found}/3")
-        if found == len(RESULTS):
-            stamp(s, key)
-            s["stamps"].pop(fail_key, None)
-        else:
-            _record_retry_fail(s, fail_key, now())
     p = s["picks"].get(eid)
     if p and p.get("kind") == "observed" and e["status"] == "upcoming" and seen < kick:
         quote = snapshot(store,kick,seen).get("FT|1x2||" + p["pick"])
@@ -345,10 +385,11 @@ def priority_odds(s, api, current):
         if e["status"] == "live" or (e["status"] == "upcoming" and 0 < delta <= 48):
             last = date(s["stamps"].get("odds:"+eid))
             hot.append((odds_ttl(e,delta), last or t-timedelta(days=3650), abs(delta), eid))
-        elif e["status"] == "finished" and 8 < -delta <= 48:
-            quotes = snapshot(s["odds"].get(eid,{}),kick,mode="close")
-            if not all(k in quotes for k in RESULTS):
-                missing.append((delta,eid))
+        elif e["status"] == "finished" and 8 < -delta <= 168:
+            for book in CLOSE_BOOKS:
+                quotes = snapshot(s["odds"].get(eid, {}), kick, mode="close", book=book)
+                if not all(k in quotes for k in RESULTS):
+                    missing.append((delta, eid, book))
     # Leave room for predictions, fixture maintenance and enrichment on busy days.
     original = api.run_budget
     reserve = max(0, (original-api.used)//4)
@@ -365,10 +406,11 @@ def priority_odds(s, api, current):
     limit = min(original, api.used+5)
     try:
         api.run_budget = limit
-        for _,eid in sorted(missing):
+        for _,eid,book in sorted(missing):
             if api.used >= limit or s["quota"]["used"] >= api.daily_budget:
                 break
-            fetch_odds(s,api,s["matches"][eid],0,retry=True)
+            event = s["matches"][eid]
+            _closing_v2(s, api, event, instant(event["date"]), book)
     except StopBudget as exc:
         if "429" in str(exc) or api.used < limit or limit == original:
             raise
