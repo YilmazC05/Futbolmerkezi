@@ -1,6 +1,11 @@
-name: FM11 Google audit (read only)
+name: FM11 Google audit (no deletion)
 on:
   workflow_dispatch:
+    inputs:
+      record_receipts:
+        description: "Save receipt metadata only (no data deletion)"
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -19,6 +24,7 @@ jobs:
           python-version: '3.12'
       - name: Compare Google snapshots with verified FM4 backup
         env:
+          FM11_RECORD_RECEIPTS: ${{ inputs.record_receipts }}
           GH_TOKEN: ${{ github.token }}
           STATE_PASS: ${{ secrets.STATE_KEY }}
           FM_BRIDGE_URL: ${{ secrets.FM_BRIDGE_URL }}
