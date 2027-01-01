@@ -279,13 +279,13 @@ def _closing_v2(s, api, e, kick, book):
         _record_retry_fail(s, failed, seen)
 
 
-def fetch_odds(s, api, e, ttl):
+def fetch_odds(s, api, e, ttl, retry=False):
     eid = e["id"]
     kick = instant(e["date"])
     if not kick:
         return
     key = "odds:" + eid
-    scope = "latest" if e["status"] not in ("finished","upcoming") else "pre-match"
+    scope = "latest" if retry or e["status"] not in ("finished","upcoming") else "pre-match"
     args = dict(event_id=eid, bookmaker_slug="consensus", cursor="")
     if scope == "pre-match":
         args["is_live"] = "false"
