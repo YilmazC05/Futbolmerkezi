@@ -301,7 +301,7 @@ class OfflinePipeline(unittest.TestCase):
             for value in ("Kilitli","Geç kayıt","Oran yaşı","Veri kesimi"):
                 self.assertIn(value,page)
 
-        def test_retry_only_for_missing(self):
+   def test_retry_only_for_missing(self):
         s,e=fixture()
         s["matches"]={"99":e}
         e.update(status="finished",date=(T-9*H).isoformat())
