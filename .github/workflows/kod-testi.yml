@@ -1,0 +1,65 @@
+name: Futbol Merkezi - Kod Testi
+
+run-name: Kod testi - ${{ inputs.dal }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dal:
+        description: 'Test edilecek dalın adı'
+        required: true
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Test edilecek kodu al
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.dal }}
+          persist-credentials: false
+
+      - name: Python kurulumu
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Test edilen sürüm
+        run: git log -1 --oneline
+
+      - name: Python sözdizimi kontrolü
+        run: python -m compileall -q .
+
+      - name: Birim testlerini çalıştır
+        run: |
+          sudo unshare --net \
+            --setgid="$(id -g)" \
+            --setuid="$(id -u)" \
+            "$(command -v python)" - <<'PY'
+          import unittest
+          import sys
+
+          suite = unittest.defaultTestLoader.discover("test")
+          count = suite.countTestCases()
+
+          print(f"Bulunan test sayısı: {count}")
+
+          if count < 82:
+              sys.exit("Beklenen test sayısına ulaşılamadı.")
+
+          result = unittest.TextTestRunner(
+              verbosity=2
+          ).run(suite)
+
+          if not result.wasSuccessful():
+              sys.exit(1)
+
+          print("TESTLER BAŞARIYLA TAMAMLANDI")
+          PY
