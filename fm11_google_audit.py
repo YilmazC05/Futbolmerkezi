@@ -155,7 +155,7 @@ def signed_google(action, payload=None):
         raise ValueError("bridge URL format")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", key):
         raise ValueError("bridge key format")
-    if action not in ("audit-read", "audit-check"):
+    if action not in ("audit-read", "audit-check", "receipt-record"):
         raise ValueError("action")
     def sign(message):
         return hmac.new(key.encode(), message.encode(), hashlib.sha256).hexdigest()
@@ -248,12 +248,12 @@ def read_backup():
                 raise ValueError("archive entry")
             state = decode_fm4(z.read(entries[0]))
         print("FM11_BACKUP", json.dumps({"artifact": int(a["id"]), "utc": a["created_at"], "format": "FM4"}))
-        return state
+        return state, {"artifact": str(a["id"]), "backupAt": round(dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00")).timestamp()*1000)}
     raise ValueError("no eligible backup")
 
 
 def run():
-    state = read_backup()
+    state, backup = read_backup()
     payload = signed_google("audit-read")
     refs, counts = audit_records(state, payload, int(time.time()*1000))
     for name in ("malformed", "empty"):
@@ -279,7 +279,35 @@ def run():
         for k in totals:
             totals[k] += answer[k]
     print("FM11_ACK_DRY_RUN", json.dumps(totals, sort_keys=True))
-    print("FM11_READ_ONLY: no saved receipt, no deletion, no football API request")
+    if os.environ.get("FM11_RECORD_RECEIPTS") == "true":
+        # Explicit workflow opt-in; never sends a deletion command.
+        now = int(time.time()*1000)
+        if not 0 <= now - backup["backupAt"] <= 72*3600000:
+            raise ValueError("stale backup for receipt")
+        receipt = dict(received=0, matched=0, changed=0, missing=0, invalid=0,
+                       created=0, reset=0, retained=0, capacity=0, badReceipt=0,
+                       writeError=0, ready=0, deleted=0)
+        for i in range(0, len(refs), 100):
+            batch = refs[i:i+100]
+            answer = signed_google("receipt-record", {**backup, "records": batch})
+            if not isinstance(answer, dict) or answer.get("mode") != "receipt-record":
+                raise ValueError("invalid receipt response")
+            for k in receipt:
+                if not integer(answer.get(k)) or answer[k] < 0:
+                    raise ValueError("invalid receipt counter")
+            if (answer["received"] != len(batch)
+                    or answer["received"] != sum(answer[k] for k in ("matched","changed","missing","invalid"))
+                    or answer["matched"] != sum(answer[k] for k in ("created","reset","retained","capacity","badReceipt","writeError"))
+                    or answer["ready"] > answer["retained"] or answer["deleted"] != 0):
+                raise ValueError("invalid receipt totals")
+            for k in receipt:
+                receipt[k] += answer[k]
+        print("FM11_RECEIPTS", json.dumps(receipt, sort_keys=True))
+        print("FM11_RECEIPTS_ONLY: receipt metadata only, no deletion, no football API request")
+        if receipt["writeError"] or receipt["badReceipt"]:
+            raise ValueError("receipt storage requires review")
+    else:
+        print("FM11_READ_ONLY: no saved receipt, no deletion, no football API request")
 
 
 if __name__ == "__main__":
