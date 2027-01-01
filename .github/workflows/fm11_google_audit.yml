@@ -1,0 +1,26 @@
+name: FM11 Google audit (read only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: fm11-read-only-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare Google snapshots with verified FM4 backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_PASS: ${{ secrets.STATE_KEY }}
+          FM_BRIDGE_URL: ${{ secrets.FM_BRIDGE_URL }}
+          FM_BRIDGE_KEY: ${{ secrets.FM_BRIDGE_KEY }}
+        run: python -u fm11_google_audit.py
